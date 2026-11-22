@@ -166,6 +166,18 @@ def run_pipeline(
                 Image.fromarray(restored).save(dest)
                 info["restore"] = report
                 info["image"] = str(dest)
+                if nregions:
+                    # Keep the original artwork as cropped review evidence.
+                    from . import artwork
+
+                    crops = artwork.save_crops(
+                        page.image,
+                        report["regions"],
+                        work.pages_dir / "artwork" / f"page-{page.index:04d}",
+                    )
+                    info["restore"]["crops"] = [
+                        {**crop, "path": work.relative(Path(crop["path"]))} for crop in crops
+                    ]
                 log(f"  page {page.index:>3}: restored ({nregions} region(s), enhance={report.get('enhanced')})")
         meta[page.index] = info
         recognize_indices.append(page.index)

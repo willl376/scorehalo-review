@@ -257,6 +257,14 @@ def render_index(outdir: Path, score_page_count: int | None = None) -> str:
         processed = page.get("image")
         if processed and processed != image_rel:
             figures.append("<figure><img class='zoom' src='" + _raw_link(processed) + "'><figcaption>processed</figcaption></figure>")
+        # Show what masking removed, next to the recognition evidence.
+        for n, crop in enumerate(((page.get("restore") or {}).get("crops") or []), 1):
+            crop_rel = _relative(outdir, crop.get("path"))
+            if crop_rel:
+                figures.append(
+                    "<figure><img class='zoom' src='" + _raw_link(crop_rel)
+                    + "'><figcaption>removed by masking " + str(n) + "</figcaption></figure>"
+                )
         if rel:
             figures.append(
                 "<figure><img class='zoom' src='/svg/page?page=" + str(number)
