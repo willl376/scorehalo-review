@@ -133,6 +133,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             skip_text=args.skip_text,
             mask_graphics=args.mask_graphics,
             enhance=args.enhance,
+            fill_specks=args.fill_specks,
         )
     except (IngestError, BackendError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -408,6 +409,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--enhance", action="store_true", help="CLAHE contrast enhancement before recognition")
     run.add_argument("--enhance-clip", type=float, help="CLAHE clip limit (default 2.0)")
     run.add_argument("--enhance-tile", type=int, help="CLAHE tile grid size (default 8)")
+    run.add_argument(
+        "--fill-specks", action="store_true",
+        help="fill tiny interior white pinholes (opt-in; calibrated for ~300 DPI)",
+    )
     run.add_argument("--serve", action="store_true", help="start review UI when done")
     run.add_argument("--port", type=int, default=8765, help="review UI port")
     run.add_argument("--open", action="store_true", help="open review UI in a browser")

@@ -74,6 +74,7 @@ def _build_manifest(
                 "error": outcome.error if outcome else None,
                 "skipped": skipped,
                 "skip_reason": info.get("skip_reason") if skipped else None,
+                "quality_warnings": info.get("quality_warnings", []),
                 "triage": info.get("triage"),
                 "restore": info.get("restore"),
                 "decision": "skipped" if skipped else None,
@@ -110,14 +111,15 @@ def run_pipeline(
     skip_text: bool = False,
     mask_graphics: bool = False,
     enhance: bool = False,
+    fill_specks: bool = False,
     log=print,
 ) -> RunResult:
     """Run the full pipeline over ``sources`` (PDF/image paths) into ``work_root``.
 
     ``triage`` gates clearly non-music pages (blank/colour cover) before spending
     CPU; ``skip_text`` additionally drops pages with no staff-like lines.
-    ``mask_graphics``/``enhance`` restore each kept page (paint out photos and/or
-    raise contrast) before recognition.
+    ``mask_graphics``/``enhance``/``fill_specks`` restore each kept page before
+    recognition. Speck fill is calibrated for ~300 DPI and is opt-in.
     """
     work = WorkDir.create(work_root)
     work.log(f"run: engine={engine} dpi={dpi} sources={sources}")
@@ -147,19 +149,33 @@ def run_pipeline(
             keep, why = triage_mod.should_recognize(stats, skip_text=skip_text)
             info["keep"] = keep
             info["skip_reason"] = None if keep else why
-            log(f"  page {page.index:>3}: {stats.label:<6} {'keep' if keep else 'skip'} ({why})")
+            warn = []
+            if dpi < 200:
+                warn.append(f"dpi {dpi}<200")
+            if stats.interline_px is not None and stats.interline_px < 6:
+                warn.append(f"interline {stats.interline_px:.1f}px small")
+            if stats.label == "music" and stats.staff_rows < 5:
+                warn.append(f"only {stats.staff_rows} staff rows")
+            suffix = f" WARN[{', '.join(warn)}]" if warn else ""
+            log(f"  page {page.index:>3}: {stats.label:<6} {'keep' if keep else 'skip'} ({why}){suffix}")
+            if warn:
+                info["quality_warnings"] = warn
         if not keep:
             meta[page.index] = info
             continue
-        if mask_graphics or enhance:
+        if mask_graphics or enhance or fill_specks:
             restored, report = restore_mod.restore_page(
                 triage_mod.load_rgb(page.image),
                 mask=mask_graphics,
                 enhance_contrast=enhance,
+                fill_specks=fill_specks,
                 enhance_kwargs=enhance_kwargs,
+                speck_kwargs={"dpi": dpi},
             )
             nregions = len(report.get("regions", []))
-            if nregions or report.get("enhanced"):
+            specks = report.get("specks") or {}
+            speck_n = int(specks.get("components", 0))
+            if nregions or report.get("enhanced") or speck_n or specks.get("skipped"):
                 dest = work.pages_dir / f"page-{page.index:04d}.restored.png"
                 from PIL import Image
 
@@ -178,7 +194,10 @@ def run_pipeline(
                     info["restore"]["crops"] = [
                         {**crop, "path": work.relative(Path(crop["path"]))} for crop in crops
                     ]
-                log(f"  page {page.index:>3}: restored ({nregions} region(s), enhance={report.get('enhanced')})")
+                log(
+                    f"  page {page.index:>3}: restored ({nregions} region(s), "
+                    f"enhance={report.get('enhanced')}, specks={speck_n})"
+                )
         meta[page.index] = info
         recognize_indices.append(page.index)
         recognize_images.append(info["image"])
