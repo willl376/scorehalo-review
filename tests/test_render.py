@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import unittest
+import sys
+from unittest.mock import patch
 
 from scorehalo import render
 
@@ -26,10 +28,10 @@ class RenderAvailabilityTests(unittest.TestCase):
 
 class RenderSvgTests(unittest.TestCase):
     def test_unavailable_raises_runtime_error(self) -> None:
-        if render.available():
-            self.skipTest("Verovio is installed here")
-        with self.assertRaises(RuntimeError):
-            render.render_svgs(_DOC)
+        with patch.dict(sys.modules, {"verovio": None}):
+            self.assertFalse(render.available())
+            with self.assertRaisesRegex(RuntimeError, "Verovio is not installed"):
+                render.render_svgs(_DOC)
 
     def test_renders_when_available(self) -> None:
         if not render.available():

@@ -5,10 +5,12 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scorehalo import backends
 from scorehalo.backends import BackendError, RecognizeRequest, get_backend
 from scorehalo.validate import is_valid_musicxml, validate_musicxml
+from scorehalo.backends.base import BackendUnavailable
 
 
 def _fake_source(name: str = "song.pdf", data: bytes = b"%PDF-1.4 stub") -> Path:
@@ -62,12 +64,16 @@ class StubBackendTests(unittest.TestCase):
 
 class UnavailableBackendTests(unittest.TestCase):
     def test_unavailable_backend_raises_cleanly(self) -> None:
-        for name in ("homr", "oemer", "audiveris"):
-            backend = get_backend(name)
-            if backend.is_available():
-                self.skipTest(f"{name} is installed on this machine")
-            with self.assertRaises(BackendError):
-                backend.recognize(RecognizeRequest(source=_fake_source("page.png", b"png")))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "page.png"
+            source.write_bytes(b"png")
+            for name in ("homr", "oemer", "audiveris"):
+                with self.subTest(backend=name):
+                    backend = get_backend(name)
+                    with patch.object(type(backend), "_binary", return_value=None):
+                        self.assertFalse(backend.is_available())
+                        with self.assertRaises(BackendUnavailable):
+                            backend.recognize(RecognizeRequest(source=source))
 
 
 class ValidationTests(unittest.TestCase):

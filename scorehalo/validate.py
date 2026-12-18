@@ -44,6 +44,16 @@ def validate_musicxml(text: str) -> list[str]:
         if not measures:
             problems.append(f"part {part_id!r} has no <measure>")
 
+    has_notes = any(
+        _localname(note.tag) == "note"
+        for part in parts
+        for measure in part
+        if _localname(measure.tag) == "measure"
+        for note in measure
+    )
+    if not has_notes:
+        problems.append("score contains no <note> elements")
+
     declared = [c.get("id") for c in (part_list if part_list is not None else []) if _localname(c.tag) == "score-part"]
     actual = [p.get("id") for p in parts]
     if any(not pid for pid in declared + actual):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from .base import (
     RecognizeResult,
 )
 from .registry import register
+from ..storage import atomic_text
 
 
 @register
@@ -63,7 +65,28 @@ class HomrBackend(RecognitionBackend):
             cmd = [binary, str(work)]
             if request.options.get("cache"):
                 cmd.append("--cache")
-            proc = run(cmd, engine=self.name)
+            log_dir = request.options.get("log_dir")
+
+            def save_logs(captured):
+                if log_dir is None:
+                    return
+                prefix = f"page-{request.page:03d}" if request.page is not None else "recognition"
+                for stream in ("stdout", "stderr"):
+                    text = getattr(captured, stream, None) or ""
+                    if isinstance(text, bytes):
+                        text = text.decode("utf-8", errors="replace")
+                    atomic_text(
+                        Path(log_dir) / f"{prefix}.homr.{stream}.log", text
+                    )
+
+            try:
+                proc = run(cmd, engine=self.name)
+            except BackendError as exc:
+                if isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                    save_logs(exc.__cause__)
+                raise
+
+            save_logs(proc)
 
             output = work.with_suffix(".musicxml")
             if proc.returncode != 0 or not output.is_file():

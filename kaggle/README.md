@@ -33,13 +33,21 @@ cd ~/scorehalo
 .venv/bin/python -c "from homr.main import download_weights; download_weights(True, True, False)"
 
 .venv/bin/python kaggle/build_bundle.py \
-    --out ~/kaggle/scorehalo-gpu \
+    --out ~/kaggle/scorehalo-gpu --username <your-kaggle-name> \
     --pages /tmp/opencode/probe-fixture.png /tmp/opencode/fixture-page-1.png /tmp/opencode/fixture-page-2.png
 ```
 
 `--pages` takes any images. The three used here are synthetic (`fixture.ly`,
 engraved with LilyPond and rendered at 300 dpi) plus the fixture from the earlier
 probe — no scanned or copyrighted music.
+
+**The dataset is flat, deliberately.** `kaggle datasets create` defaults to
+`--dir-mode skip`, which silently ignores every subdirectory; `--dir-mode zip|tar`
+archives each one, so the kernel would see `homr-models.tar` instead of a tree.
+Loose files sidestep both, and the notebook restores homr's directory structure by
+filename prefix (`segnet*` → `segmentation/`, `encoder*`/`decoder*` →
+`transformer/`). `build_bundle.py` warns if the staging dir contains any
+subdirectory.
 
 ## Push
 

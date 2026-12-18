@@ -30,6 +30,17 @@ class TimeoutForTests(unittest.TestCase):
             self.assertEqual(_exec.timeout_for("foo", default=9.0), 9.0)
 
 
+    def test_nonfinite_env_ignored(self) -> None:
+        for raw in ("inf", "Infinity", "1e309", "nan", "-inf"):
+            with self.subTest(value=raw):
+                with mock.patch.dict(
+                    os.environ, {"SCOREHALO_FOO_TIMEOUT": raw}
+                ):
+                    self.assertEqual(
+                        _exec.timeout_for("foo", default=7.0), 7.0
+                    )
+
+
 class RunTests(unittest.TestCase):
     def test_success_returns_completed_process(self) -> None:
         proc = _exec.run([sys.executable, "-c", "print('hi')"], engine="unit")

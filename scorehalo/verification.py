@@ -5,6 +5,7 @@ not errors: pickups, cadenzas and split measures require source review.
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from .clefs import audit_clefs
+from .part_checks import part_checks
 
 def local(tag):
     return tag.rsplit("}", 1)[-1]
@@ -110,6 +111,7 @@ def verify_musicxml(xml):
                      "info" if measure.get("implicit") == "yes" or measure.get("non-controlling") == "yes" else "warning")
             if not has_timed:
                 flag("no_timed_notes", "No assessable non-grace notes/rests", pid, number, "info")
+    findings.extend(part_checks(root))
     clef_report = audit_clefs(xml)
     findings.extend(clef_report["findings"])
     return dict(source_review="not_performed", findings=findings, events=events, clefs=clef_report)

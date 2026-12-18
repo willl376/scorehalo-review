@@ -65,6 +65,10 @@ def _build_manifest(
                 "image": work.relative(info.get("image") or ingested.image),
                 "original_image": work.relative(ingested.image),
                 "warnings": outcome.warnings if outcome else [],
+                "engine_logs": {
+                    stream: work.relative(path)
+                    for stream, path in outcome.engine_logs.items()
+                } if outcome else {},
                 "verification": verification_summary(outcome.verification) if outcome else {},
                 "musicxml_path": work.relative(outcome.musicxml_path) if outcome else None,
                 "ok": bool(outcome.ok) if outcome else False,
@@ -138,6 +142,7 @@ def run_pipeline(
     enhance_kwargs = options.get("enhance") if isinstance(options.get("enhance"), dict) else None
 
     meta: dict[int, dict] = {}
+    labels: dict[int, str] = {}
     recognize_indices: list[int] = []
     recognize_images: list[str] = []
     for page in pages:
@@ -146,6 +151,7 @@ def run_pipeline(
         if triage:
             stats = triage_mod.analyze(triage_mod.load_rgb(page.image))
             info["triage"] = stats.to_dict()
+            labels[page.index] = stats.label
             keep, why = triage_mod.should_recognize(stats, skip_text=skip_text)
             info["keep"] = keep
             info["skip_reason"] = None if keep else why
@@ -214,6 +220,12 @@ def run_pipeline(
         )
     else:
         outcomes = []
+    from pathlib import Path as _P
+    from .batch import page_report, repair_odd_pages
+    outcomes, repair_notes = repair_odd_pages(
+        outcomes, engine, str(work.out_dir), dpi=dpi, options=options,
+        raw_dir=str(_P(str(work.out_dir)).parent / "pages"), log=log,
+    )
     for outcome in outcomes:
         if outcome.ok:
             detail = f"{outcome.measures} measures, {outcome.notes} notes"
@@ -223,6 +235,8 @@ def run_pipeline(
             detail = "; ".join(outcome.problems)
         log(f"  page {outcome.index:>3}: {'ok' if outcome.ok else 'bad':<3} {detail}")
         work.log(f"page {outcome.index}: ok={outcome.ok} {detail}")
+    for line in page_report(outcomes, repair_notes, engine, labels):
+        log(line)
 
     # 4. join
     join_error = None
@@ -279,6 +293,7 @@ def run_pipeline(
               "joined": verify_musicxml(joined_xml) if joined_xml else None}
     report_path = work.root / "verification.json"
     atomic_json(report_path, report)
+    manifest["needs_review"] = any(f.get("code") == "part_length_mismatch" for f in ((report["joined"] or {}).get("findings") or []))
     manifest["verification_report"] = work.relative(report_path)
     manifest_path = work.write_manifest(manifest)
     work.log(
