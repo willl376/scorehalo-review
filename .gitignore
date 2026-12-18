@@ -29,3 +29,16 @@ htmlcov/
 .vscode/
 *.swp
 .DS_Store
+
+# local work, backups, scans
+*.work/
+*-work/
+manilow-72/
+carey-compare-*/
+*.bak
+*.bak-*
+*.before-*
+*.new
+/*.png
+/*.svg
+/*.musicxml

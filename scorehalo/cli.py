@@ -24,6 +24,7 @@ _OPTIONAL_DEPS = (
     ("pypdfium2", ("pypdfium2",), "PDF -> page raster (ingest, run)"),
     ("cv2", ("opencv-python-headless", "opencv-python"), "page triage / graphics masking"),
     ("numpy", ("numpy",), "numeric arrays"),
+    ("cairosvg", ("cairosvg",), "PDF score export (run --pdf)"),
 )
 
 
@@ -95,6 +96,30 @@ def _parse_pages(spec: str | None) -> set[int] | None:
     return pages
 
 
+def _report_clefs(score_path) -> None:
+    """Print a one-line clef audit of the joined score; never fails the run."""
+    if not score_path:
+        return
+    try:
+        from scorehalo.clefs import audit_clefs
+
+        text = Path(score_path).read_text(encoding="utf-8")
+        findings = audit_clefs(text)["findings"]
+    except Exception as exc:  # noqa: BLE001 - audit must never break a run
+        print(f"clef audit  skipped ({exc})", file=sys.stderr)
+        return
+    errors = sum(1 for f in findings if f.get("severity") == "error")
+    warnings = sum(1 for f in findings if f.get("severity") == "warning")
+    if not findings:
+        print("clef audit  0 clef findings (XML only; source image not checked)")
+    else:
+        print(
+            f"clef audit  {len(findings)} clef findings "
+            f"({errors} errors, {warnings} warnings) - list them with: "
+            f"python -m scorehalo.clefs {score_path}"
+        )
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from scorehalo.ingest import IngestError
     from scorehalo.pipeline import run_pipeline
@@ -133,6 +158,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             skip_text=args.skip_text,
             mask_graphics=args.mask_graphics,
             enhance=args.enhance,
+            fill_specks=args.fill_specks,
         )
     except (IngestError, BackendError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -149,12 +175,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"{fmt:<9}: {path}")
     print(f"manifest: {result.manifest}")
 
+    _report_clefs(result.joined)
     if args.serve:
         from scorehalo.serve import serve as serve_review
 
         serve_review(str(result.root), port=args.port, open_browser=args.open)
 
     manifest = json.loads(Path(result.manifest).read_text(encoding="utf-8"))
+    if manifest.get("needs_review"): print("needs review: part lengths differ; check the score against the source", file=sys.stderr)
     return 0 if result.ok_count == result.page_count and not manifest.get("join_error") and not manifest.get("export_errors") else 1
 
 
@@ -408,6 +436,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--enhance", action="store_true", help="CLAHE contrast enhancement before recognition")
     run.add_argument("--enhance-clip", type=float, help="CLAHE clip limit (default 2.0)")
     run.add_argument("--enhance-tile", type=int, help="CLAHE tile grid size (default 8)")
+    run.add_argument(
+        "--fill-specks", action="store_true",
+        help="fill tiny interior white pinholes (opt-in; calibrated for ~300 DPI)",
+    )
     run.add_argument("--serve", action="store_true", help="start review UI when done")
     run.add_argument("--port", type=int, default=8765, help="review UI port")
     run.add_argument("--open", action="store_true", help="open review UI in a browser")

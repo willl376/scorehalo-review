@@ -5,6 +5,8 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+import sys
 
 from scorehalo import analysis, compare
 from scorehalo.validate import validate_musicxml
@@ -73,6 +75,24 @@ class SignatureTests(unittest.TestCase):
         sig = analysis.harmonic_signature("<score-partwise version='4.0'/>")
         self.assertIsNone(sig["key"])
         self.assertEqual(sig["notes"], 0)
+        self.assertEqual(sig["consonant"], 0)
+        self.assertEqual(sig["dissonant"], 0)
+        self.assertEqual(sig["consonance_ratio"], 0.0)
+
+    def test_measure_without_notes_is_safe(self) -> None:
+        doc = (
+            '<?xml version="1.0"?><score-partwise version="4.0">'
+            '<part-list><score-part id="P1"><part-name>M</part-name></score-part></part-list>'
+            '<part id="P1"><measure number="1">'
+            "<attributes><divisions>1</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+            "</measure></part></score-partwise>"
+        )
+        sig = analysis.harmonic_signature(doc)
+        self.assertEqual(sig["notes"], 0)
+        self.assertEqual(sig["consonant"], 0)
+        self.assertEqual(sig["dissonant"], 0)
+        self.assertEqual(sig["consonance_ratio"], 0.0)
 
 
 @requires_music21
@@ -90,10 +110,14 @@ class NormalizeTests(unittest.TestCase):
 
 class UnavailableTests(unittest.TestCase):
     def test_require_raises_when_missing(self) -> None:
-        if analysis.available():
-            self.skipTest("music21 is installed; can't exercise the missing path")
-        with self.assertRaises(RuntimeError):
-            analysis.harmonic_signature(_CMA)
+        with patch.dict(sys.modules, {"music21": None}):
+            self.assertFalse(analysis.available())
+            for operation in (analysis.harmonic_signature, analysis.normalize):
+                with self.subTest(operation=operation.__name__):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "music21 is not installed"
+                    ):
+                        operation(_CMA)
 
 
 @requires_music21

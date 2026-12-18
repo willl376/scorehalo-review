@@ -94,7 +94,7 @@ class HelperTests(unittest.TestCase):
             stats = triage.analyze_path(path)
             self.assertEqual(stats.label, triage.MUSIC)
             data = stats.to_dict()
-            self.assertEqual(set(data), {"width", "height", "colorfulness", "ink_ratio", "line_score", "label", "reason"})
+            self.assertEqual(set(data), {"width", "height", "colorfulness", "ink_ratio", "line_score", "interline_px", "staff_rows", "label", "reason"})
 
     def test_numpy_long_run_fallback(self) -> None:
         binary = np.zeros((4, 40), dtype=bool)

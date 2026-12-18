@@ -70,9 +70,9 @@ def normalize(musicxml: str, *, strip_ties: bool = True, fix_clefs: bool = False
     counts and durations are not double-counted).  ``fix_clefs`` inserts a
     best-fit clef into any part that lacks one.
     """
-    from music21 import clef, stream
-
     score = _parse(musicxml)
+
+    from music21 import clef, stream
     if strip_ties:
         try:
             score = score.stripTies()
@@ -115,10 +115,15 @@ def _roman_figures(score) -> Counter:
 
 
 def harmonic_signature(musicxml: str) -> dict:
-    """Reduce ``musicxml`` to a serializable theory-aware fingerprint."""
-    from music21 import note, stream
+    """Reduce ``musicxml`` to a serializable theory-aware fingerprint.
 
+    Consonance/dissonance counts only note-bearing verticalities (empty or
+    phantom verticalities are ignored). With no notes, counts are zero and
+    ``consonance_ratio`` is 0.0.
+    """
     score = _parse(musicxml)
+
+    from music21 import note, stream
 
     key_name, key_confidence = None, None
     try:
@@ -134,7 +139,13 @@ def harmonic_signature(musicxml: str) -> dict:
     consonant = dissonant = 0
     for verticality in tree.iterateVerticalities():
         try:
-            if verticality.toChord().isConsonant():
+            chord = verticality.toChord()
+        except Exception:  # noqa: BLE001
+            continue
+        if not chord.notes:
+            continue
+        try:
+            if chord.isConsonant():
                 consonant += 1
             else:
                 dissonant += 1

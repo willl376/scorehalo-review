@@ -65,8 +65,17 @@ def _note_midi(note: ET.Element) -> int | None:
     if pc is None or not (octave.text or "").strip():
         return None
     alter = _child(pitch, "alter")
-    accidental = int(alter.text) if alter is not None and (alter.text or "").strip() else 0
-    return 12 * (int(octave.text) + 1) + pc + accidental
+    accidental = 0
+    if alter is not None and (alter.text or "").strip():
+        try:
+            accidental = int((alter.text or "").strip())
+        except ValueError:
+            accidental = 0
+    try:
+        octave_i = int((octave.text or "").strip())
+    except ValueError:
+        return None
+    return 12 * (octave_i + 1) + pc + accidental
 
 
 def analyze(text: str) -> dict:

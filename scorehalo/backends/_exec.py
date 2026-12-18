@@ -10,6 +10,7 @@ far longer than is useful) would block the whole pipeline indefinitely.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -44,7 +45,7 @@ def timeout_for(engine: str, default: float = DEFAULT_TIMEOUT) -> float:
     if raw:
         try:
             value = float(raw)
-            if value > 0:
+            if math.isfinite(value) and value > 0:
                 return value
         except ValueError:
             pass

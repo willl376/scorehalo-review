@@ -161,30 +161,144 @@ def enhance(image: np.ndarray, *, clip_limit: float = 2.0, tile: int = 8) -> np.
     return cv2.cvtColor(clahe.apply(gray), cv2.COLOR_GRAY2RGB)
 
 
+def fill_white_specks(
+    image: np.ndarray,
+    *,
+    max_pixels: int = 2,
+    max_dim: int = 2,
+    threshold: int = 245,
+    dark_threshold: int = 80,
+    dpi: int | None = None,
+) -> tuple[np.ndarray, dict]:
+    """Fill tiny interior white pinholes in dark notation.
+
+    Degraded scans can contain white specks inside staff lines/stems from paper or
+    sensor noise. This conservatively fills only very small 8-connected white
+    components that are not on the border and touch dark pixels. Legitimate
+    interiors (notehead hollows, rests, counters) are usually larger or not
+    surrounded the same way, but this is still opt-in.
+
+    DPI caution: fixed pixel thresholds are calibrated for ~300 DPI scans. At
+    higher DPI the same physical defect spans more pixels and fixed pixel limits
+    become unreliable; above 350 DPI this returns the image unchanged with a
+    warning in the report. Prefer normalizing to ~300 DPI before enabling.
+    """
+    report = {
+        "components": 0,
+        "pixels": 0,
+        "max_pixels": max_pixels,
+        "max_dim": max_dim,
+        "threshold": threshold,
+        "dark_threshold": dark_threshold,
+        "dpi": dpi,
+        "skipped": False,
+        "skip_reason": None,
+    }
+    if dpi is not None and dpi > 350:
+        report["skipped"] = True
+        report["skip_reason"] = (
+            f"dpi {dpi} > 350: white-speck fill is calibrated for ~300 DPI; "
+            "resample to ~300 DPI before enabling to avoid overfilling notation"
+        )
+        return np.array(image, copy=True), report
+
+    gray = np.asarray(image)
+    if gray.ndim == 3:
+        gray_u8 = (0.299 * gray[..., 0] + 0.587 * gray[..., 1] + 0.114 * gray[..., 2]).astype(np.uint8)
+    else:
+        gray_u8 = gray.astype(np.uint8)
+    h, w = gray_u8.shape
+    white_mask = (gray_u8 >= threshold).astype(np.uint8)
+    dark_mask = gray_u8 <= dark_threshold
+
+    try:
+        import cv2
+        nlabels, labels, stats, _ = cv2.connectedComponentsWithStats(
+            white_mask, connectivity=8
+        )
+    except Exception:
+        # Fallback: no cv2 - return unchanged rather than doing an expensive Python flood fill.
+        report["skipped"] = True
+        report["skip_reason"] = "cv2 unavailable for efficient connected-components"
+        return np.array(image, copy=True), report
+
+    # A white pixel touches notation when any pixel in its 3x3 neighbourhood is
+    # dark. One dilation plus one histogram replaces the old per-component Python
+    # loop: on a 2480x3509 page that loop rescanned the full label array for
+    # every candidate and took over two minutes; this is ~0.5 s and produces
+    # byte-identical output.
+    touches = (
+        cv2.dilate(dark_mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        & white_mask.astype(bool)
+    )
+    touch_counts = np.bincount(labels[touches], minlength=nlabels)
+
+    left = stats[:, cv2.CC_STAT_LEFT]
+    top = stats[:, cv2.CC_STAT_TOP]
+    width = stats[:, cv2.CC_STAT_WIDTH]
+    height = stats[:, cv2.CC_STAT_HEIGHT]
+    area = stats[:, cv2.CC_STAT_AREA]
+    valid = (
+        (area <= max_pixels)
+        & ((width - 1) <= max_dim)
+        & ((height - 1) <= max_dim)
+        & (left > 0)
+        & (top > 0)
+        & ((left + width) < w)
+        & ((top + height) < h)
+        & (touch_counts > 0)
+    )
+    valid[0] = False  # background
+    keep = np.nonzero(valid)[0]
+
+    out = np.array(image, copy=True)
+    if keep.size:
+        out[np.isin(labels, keep)] = 0
+    report["components"] = int(keep.size)
+    report["pixels"] = int(area[keep].sum())
+    return out, report
+
+
 def restore_page(
     image: np.ndarray,
     *,
     mask: bool = True,
     enhance_contrast: bool = False,
+    fill_specks: bool = False,
     enhance_kwargs: dict | None = None,
+    speck_kwargs: dict | None = None,
     **kwargs,
 ) -> tuple[np.ndarray, dict]:
-    """Mask graphics (colour-aware) and/or enhance an RGB page.
+    """Mask graphics (colour-aware), optionally fill white specks, and/or enhance.
 
     Masking runs first so the colour-based detector still sees the original
-    colour; enhancement then works on the cleaned page.  Returns the restored
-    image and a small report dict for the manifest.
+    colour. White-speck fill runs before CLAHE so tiny pinholes are repaired on
+    the scan pixels, then enhancement normalizes contrast. All restorative
+    operations are opt-in.
+
+    Returns the restored image and a small report dict for the manifest.
     """
-    report: dict = {"regions": [], "enhanced": False,
-                    "mask_requested": mask, "detector_options": {
-                        "max_dim": kwargs.get("max_dim", 1500),
-                        "solid_frac": kwargs.get("solid_frac", 0.02),
-                        "sat_thresh": kwargs.get("sat_thresh", 60),
-                        "min_area_frac": kwargs.get("min_area_frac", 0.02)}}
+    report: dict = {
+        "regions": [],
+        "enhanced": False,
+        "specks_filled": False,
+        "mask_requested": mask,
+        "detector_options": {
+            "max_dim": kwargs.get("max_dim", 1500),
+            "solid_frac": kwargs.get("solid_frac", 0.02),
+            "sat_thresh": kwargs.get("sat_thresh", 60),
+            "min_area_frac": kwargs.get("min_area_frac", 0.02),
+        },
+    }
     out = image
     if mask:
         out, regions = mask_graphics(out, **kwargs)
         report["regions"] = [r.to_dict() for r in regions]
+    if fill_specks:
+        sk = speck_kwargs or {}
+        out, speck_report = fill_white_specks(out, **sk)
+        report["specks_filled"] = speck_report.get("components", 0) > 0
+        report["specks"] = speck_report
     if enhance_contrast:
         ek = enhance_kwargs or {}
         out = enhance(out, **ek)

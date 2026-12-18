@@ -65,6 +65,10 @@ def _build_manifest(
                 "image": work.relative(info.get("image") or ingested.image),
                 "original_image": work.relative(ingested.image),
                 "warnings": outcome.warnings if outcome else [],
+                "engine_logs": {
+                    stream: work.relative(path)
+                    for stream, path in outcome.engine_logs.items()
+                } if outcome else {},
                 "verification": verification_summary(outcome.verification) if outcome else {},
                 "musicxml_path": work.relative(outcome.musicxml_path) if outcome else None,
                 "ok": bool(outcome.ok) if outcome else False,
@@ -74,6 +78,7 @@ def _build_manifest(
                 "error": outcome.error if outcome else None,
                 "skipped": skipped,
                 "skip_reason": info.get("skip_reason") if skipped else None,
+                "quality_warnings": info.get("quality_warnings", []),
                 "triage": info.get("triage"),
                 "restore": info.get("restore"),
                 "decision": "skipped" if skipped else None,
@@ -110,14 +115,15 @@ def run_pipeline(
     skip_text: bool = False,
     mask_graphics: bool = False,
     enhance: bool = False,
+    fill_specks: bool = False,
     log=print,
 ) -> RunResult:
     """Run the full pipeline over ``sources`` (PDF/image paths) into ``work_root``.
 
     ``triage`` gates clearly non-music pages (blank/colour cover) before spending
     CPU; ``skip_text`` additionally drops pages with no staff-like lines.
-    ``mask_graphics``/``enhance`` restore each kept page (paint out photos and/or
-    raise contrast) before recognition.
+    ``mask_graphics``/``enhance``/``fill_specks`` restore each kept page before
+    recognition. Speck fill is calibrated for ~300 DPI and is opt-in.
     """
     work = WorkDir.create(work_root)
     work.log(f"run: engine={engine} dpi={dpi} sources={sources}")
@@ -136,6 +142,7 @@ def run_pipeline(
     enhance_kwargs = options.get("enhance") if isinstance(options.get("enhance"), dict) else None
 
     meta: dict[int, dict] = {}
+    labels: dict[int, str] = {}
     recognize_indices: list[int] = []
     recognize_images: list[str] = []
     for page in pages:
@@ -144,29 +151,59 @@ def run_pipeline(
         if triage:
             stats = triage_mod.analyze(triage_mod.load_rgb(page.image))
             info["triage"] = stats.to_dict()
+            labels[page.index] = stats.label
             keep, why = triage_mod.should_recognize(stats, skip_text=skip_text)
             info["keep"] = keep
             info["skip_reason"] = None if keep else why
-            log(f"  page {page.index:>3}: {stats.label:<6} {'keep' if keep else 'skip'} ({why})")
+            warn = []
+            if dpi < 200:
+                warn.append(f"dpi {dpi}<200")
+            if stats.interline_px is not None and stats.interline_px < 6:
+                warn.append(f"interline {stats.interline_px:.1f}px small")
+            if stats.label == "music" and stats.staff_rows < 5:
+                warn.append(f"only {stats.staff_rows} staff rows")
+            suffix = f" WARN[{', '.join(warn)}]" if warn else ""
+            log(f"  page {page.index:>3}: {stats.label:<6} {'keep' if keep else 'skip'} ({why}){suffix}")
+            if warn:
+                info["quality_warnings"] = warn
         if not keep:
             meta[page.index] = info
             continue
-        if mask_graphics or enhance:
+        if mask_graphics or enhance or fill_specks:
             restored, report = restore_mod.restore_page(
                 triage_mod.load_rgb(page.image),
                 mask=mask_graphics,
                 enhance_contrast=enhance,
+                fill_specks=fill_specks,
                 enhance_kwargs=enhance_kwargs,
+                speck_kwargs={"dpi": dpi},
             )
             nregions = len(report.get("regions", []))
-            if nregions or report.get("enhanced"):
+            specks = report.get("specks") or {}
+            speck_n = int(specks.get("components", 0))
+            if nregions or report.get("enhanced") or speck_n or specks.get("skipped"):
                 dest = work.pages_dir / f"page-{page.index:04d}.restored.png"
                 from PIL import Image
 
                 Image.fromarray(restored).save(dest)
                 info["restore"] = report
                 info["image"] = str(dest)
-                log(f"  page {page.index:>3}: restored ({nregions} region(s), enhance={report.get('enhanced')})")
+                if nregions:
+                    # Keep the original artwork as cropped review evidence.
+                    from . import artwork
+
+                    crops = artwork.save_crops(
+                        page.image,
+                        report["regions"],
+                        work.pages_dir / "artwork" / f"page-{page.index:04d}",
+                    )
+                    info["restore"]["crops"] = [
+                        {**crop, "path": work.relative(Path(crop["path"]))} for crop in crops
+                    ]
+                log(
+                    f"  page {page.index:>3}: restored ({nregions} region(s), "
+                    f"enhance={report.get('enhanced')}, specks={speck_n})"
+                )
         meta[page.index] = info
         recognize_indices.append(page.index)
         recognize_images.append(info["image"])
@@ -183,6 +220,12 @@ def run_pipeline(
         )
     else:
         outcomes = []
+    from pathlib import Path as _P
+    from .batch import page_report, repair_odd_pages
+    outcomes, repair_notes = repair_odd_pages(
+        outcomes, engine, str(work.out_dir), dpi=dpi, options=options,
+        raw_dir=str(_P(str(work.out_dir)).parent / "pages"), log=log,
+    )
     for outcome in outcomes:
         if outcome.ok:
             detail = f"{outcome.measures} measures, {outcome.notes} notes"
@@ -192,6 +235,8 @@ def run_pipeline(
             detail = "; ".join(outcome.problems)
         log(f"  page {outcome.index:>3}: {'ok' if outcome.ok else 'bad':<3} {detail}")
         work.log(f"page {outcome.index}: ok={outcome.ok} {detail}")
+    for line in page_report(outcomes, repair_notes, engine, labels):
+        log(line)
 
     # 4. join
     join_error = None
@@ -248,6 +293,7 @@ def run_pipeline(
               "joined": verify_musicxml(joined_xml) if joined_xml else None}
     report_path = work.root / "verification.json"
     atomic_json(report_path, report)
+    manifest["needs_review"] = any(f.get("code") == "part_length_mismatch" for f in ((report["joined"] or {}).get("findings") or []))
     manifest["verification_report"] = work.relative(report_path)
     manifest_path = work.write_manifest(manifest)
     work.log(

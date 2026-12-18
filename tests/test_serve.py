@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scorehalo import render, serve
 
@@ -80,11 +81,11 @@ class IndexTests(unittest.TestCase):
             self.assertIn("/svg/page?page=1", page)
 
     def test_index_notes_missing_verovio(self) -> None:
-        if render.available():
-            self.skipTest("Verovio is installed here")
-        with tempfile.TemporaryDirectory() as tmp:
-            page = serve.render_index(_make_outdir(Path(tmp)))
-            self.assertIn("Verovio is not installed", page)
+        with patch.object(serve.render, "available", return_value=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                page = serve.render_index(_make_outdir(Path(tmp)))
+                self.assertIn("Verovio is not installed", page)
+                self.assertIn("/raw?path=score.musicxml", page)
 
     def test_index_shows_skipped_page(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

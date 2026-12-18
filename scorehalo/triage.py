@@ -50,6 +50,8 @@ class PageStats:
     colorfulness: float
     ink_ratio: float
     line_score: float
+    interline_px: float | None = None
+    staff_rows: int = 0
     label: str = TEXT
     reason: str = ""
 
@@ -60,6 +62,8 @@ class PageStats:
             "colorfulness": round(self.colorfulness, 3),
             "ink_ratio": round(self.ink_ratio, 4),
             "line_score": round(self.line_score, 4),
+            "interline_px": round(self.interline_px, 2) if self.interline_px is not None else None,
+            "staff_rows": self.staff_rows,
             "label": self.label,
             "reason": self.reason,
         }
@@ -139,6 +143,35 @@ def line_score(gray: np.ndarray, threshold: int = 128) -> float:
         return _long_run_fraction_numpy(binary, min_len)
 
 
+def staff_geometry(gray: np.ndarray, threshold: int = 128) -> tuple[float | None, int]:
+    """Estimate (interline_px, staff_rows) from horizontal dark coverage.
+
+    A staff-like row covers a meaningful fraction of page width. The median gap
+    between consecutive band centres is a cheap interline proxy. This is a hint
+    for scan-quality warnings, not a recognition signal.
+    """
+    binary = gray < threshold
+    h, w = binary.shape
+    if w <= 0 or h <= 0:
+        return None, 0
+    row_cov = binary.sum(axis=1) / float(w)
+    mask = row_cov >= 0.25
+    if not mask.any():
+        return None, 0
+    edges = np.diff(np.pad(mask.astype(np.int8), (1, 1)))
+    starts = np.flatnonzero(edges == 1)
+    stops = np.flatnonzero(edges == -1)
+    if len(starts) == 0:
+        return None, 0
+    centres = (starts + stops - 1) / 2.0
+    gaps = np.diff(centres)
+    # Staff lines within a staff are close; inter-staff gaps are larger.
+    # Keep plausible intra-staff gaps: >1px and < 1/5 page height.
+    plausible = gaps[(gaps > 1.0) & (gaps < h / 5.0)]
+    interline = float(np.median(plausible)) if len(plausible) else None
+    return interline, int(len(starts))
+
+
 def classify(stats: PageStats) -> PageStats:
     """Assign a label + human-readable reason to ``stats`` (in place, returned)."""
     if stats.ink_ratio < _INK_BLANK:
@@ -164,12 +197,15 @@ def analyze(image: np.ndarray, *, label: bool = True) -> PageStats:
     """Compute :class:`PageStats` for an RGB image (optionally classified)."""
     rgb = _downscale(image) if max(image.shape[:2]) > _MAX_DIM else image
     gray = _gray(rgb)
+    interline_px, staff_rows = staff_geometry(gray)
     stats = PageStats(
         width=int(image.shape[1]),
         height=int(image.shape[0]),
         colorfulness=colorfulness(rgb),
         ink_ratio=ink_ratio(gray),
         line_score=line_score(gray),
+        interline_px=interline_px,
+        staff_rows=staff_rows,
     )
     return classify(stats) if label else stats
 

@@ -13,7 +13,10 @@ def _children(e, name):
 
 def _text(e, name, default=None):
     found = _children(e, name)
-    return (found[0].text or '').strip() if found else default
+    if not found:
+        return default
+    text = found[0].text
+    return text.strip() if text is not None else default
 
 def _positive(value):
     try:
@@ -157,14 +160,24 @@ def declaration_inventory(xml):
     """
     root = ET.fromstring(xml)
     result = {}
+
     def tree(e):
-        return (_local(e.tag), tuple(sorted(e.attrib.items())), (e.text or '').strip(),
-                tuple(tree(c) for c in e))
-    for p in _children(root,'part'):
-        result[p.get('id')] = [tuple((seq, tuple(tree(c) for c in _children(el,'clef')))
-            for seq, el in enumerate(c for c in m if _local(c.tag) != 'print')
-            if _local(el.tag) == 'attributes' and _children(el,'clef'))
-            for m in _children(p,'measure')]
+        return (
+            _local(e.tag),
+            tuple(sorted(e.attrib.items())),
+            (e.text or "").strip(),
+            tuple(tree(c) for c in e),
+        )
+
+    for p in _children(root, "part"):
+        result[p.get("id")] = [
+            tuple(
+                (seq, tuple(tree(c) for c in _children(el, "clef")))
+                for seq, el in enumerate(c for c in m if _local(c.tag) != "print")
+                if _local(el.tag) == "attributes" and _children(el, "clef")
+            )
+            for m in _children(p, "measure")
+        ]
     return result
 
 def compare_clef_maps(a, b):

@@ -123,10 +123,23 @@ so the engine only ever sees music:
   faint scans with CLAHE (`--enhance`). It is a no-op on an ordinary grayscale
   music page.
 
-Both are reflected in `manifest.json` (per-page `triage`, `restore`, `skipped`,
-`skip_reason`) and surfaced in the review UI, where skipped pages are shown with
-a reason and no recognized thumbnail. OpenCV is required for restore
-(`pip install opencv-python-headless`); triage works from numpy alone.
+`--fill-specks` is opt-in and DPI-guarded: it fills only tiny interior white
+pinholes (<=2 px, touching dark pixels) and skips when DPI > 350, recording a
+manifest reason. Triage now also records `interline_px`/`staff_rows` and
+`quality_warnings` for scan-quality hints (not correctness claims).
+
+Measured on a labelled 37-note page (2026-11-23; full report in
+`~/Documents/omr_workspace/SPECK_FADE_AB_2026-11-23.md`): `--fill-specks` changed
+no notes on either engine even with 3,000 injected pinholes — treat it as a
+diagnostic repair, not an accuracy feature. `--enhance` was neutral for homr and
+for mildly faded input, but recovered 4 missed notes for Audiveris on a severely
+faded scan (33/37 -> 37/37, confirmed through `scorehalo run --enhance`). Prefer
+`--enhance` with Audiveris on faded scans; keep it opt-in elsewhere.
+
+All are reflected in `manifest.json` (per-page `triage`, `restore`, `skipped`,
+`skip_reason`, `quality_warnings`) and surfaced in the review UI where
+applicable. OpenCV is required for restore (`pip install opencv-python-headless`);
+triage works from numpy alone.
 
 ## Usage
 
@@ -140,7 +153,7 @@ python -m scorehalo run songbook.pdf --pages 3-10,15        # skip covers/front 
 python -m scorehalo run scan.png --backend stub --serve     # then open the review UI
 
 # graphics-tolerant pass: skip non-music pages and paint out photos/illustrations
-python -m scorehalo run songbook.pdf --mask-graphics --enhance
+python -m scorehalo run songbook.pdf --mask-graphics --enhance --fill-specks
 python -m scorehalo run songbook.pdf --skip-text            # also drop lyric/front-matter pages
 python -m scorehalo run songbook.pdf --no-triage            # recognize every page
 
