@@ -2,7 +2,14 @@
 from pathlib import Path
 import json
 import os
+import stat
 import tempfile
+
+def _umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
 
 def atomic_text(path, text):
     dest = Path(path)
@@ -15,6 +22,11 @@ def atomic_text(path, text):
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        try:
+            mode = stat.S_IMODE(dest.stat().st_mode)
+        except FileNotFoundError:
+            mode = 0o666 & ~_umask()
+        os.chmod(name, mode)
         os.replace(name, dest)
     finally:
         if name and os.path.exists(name):
