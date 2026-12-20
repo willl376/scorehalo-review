@@ -38,6 +38,10 @@ _LINE_MUSIC = 0.10  # full-width-run fraction typical of staff lines
 _LINE_MIXED = 0.03  # some full-width line structure, but not a full music page
 _LINE_TEXT = 0.008  # opt-in: below this, no staff-like lines at all
 
+_FAINT_THRESHOLD = 200  # staff lines in light scans render gray, not black
+_FAINT_DIV = 16  # kernel = width // 16 for the faint pass
+_LINE_FAINT = 0.06  # rescue a would-be TEXT page at/above this
+
 _MAX_DIM = 1000  # downscale so analysis is fast and stable
 
 
@@ -125,11 +129,11 @@ def _long_run_fraction_numpy(binary: np.ndarray, min_len: int) -> float:
     return in_runs / total
 
 
-def line_score(gray: np.ndarray, threshold: int = 128) -> float:
+def line_score(gray: np.ndarray, threshold: int = 128, min_len_div: int = 4) -> float:
     """Fraction of dark pixels that belong to long horizontal runs (staff lines)."""
     binary = gray < threshold
     width = gray.shape[1]
-    min_len = max(8, width // 4)
+    min_len = max(8, width // min_len_div)
     try:
         import cv2
 
@@ -194,6 +198,21 @@ def classify(stats: PageStats) -> PageStats:
 
 
 def analyze(image: np.ndarray, *, label: bool = True) -> PageStats:
+    """Compute :class:`PageStats` for an RGB image, optionally classified.
+
+    A page that would be labelled TEXT gets a second look at full resolution with a
+    lighter threshold, so faint gray staff lines are not mistaken for plain text.
+    """
+    stats = _analyze_core(image, label=label)
+    if label and stats.label == TEXT:
+        faint = line_score(_gray(image), _FAINT_THRESHOLD, _FAINT_DIV)
+        if faint >= _LINE_FAINT:
+            stats.label = MIXED
+            stats.reason = f"faint staff lines (line_score@{_FAINT_THRESHOLD} {faint:.2f})"
+    return stats
+
+
+def _analyze_core(image: np.ndarray, *, label: bool = True) -> PageStats:
     """Compute :class:`PageStats` for an RGB image (optionally classified)."""
     rgb = _downscale(image) if max(image.shape[:2]) > _MAX_DIM else image
     gray = _gray(rgb)
