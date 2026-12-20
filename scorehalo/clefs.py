@@ -183,11 +183,15 @@ def declaration_inventory(xml):
 def compare_clef_maps(a, b):
     """Compare declared score positions; differing segmentation is not aligned."""
     def signature(xml):
-        return [(r['part'], r['measure_ordinal'], r['onset'], r['staff'], r['sign'],
-                 r['line'], r['octave_change'], r['additional'])
-                for r in audit_clefs(xml)['declarations']]
-    sa, sb = signature(a), signature(b)
-    return dict(declarations_identical=sa == sb, a_count=len(sa), b_count=len(sb),
+        report = audit_clefs(xml)
+        sig = [(r['part'], r['measure_ordinal'], r['onset'], r['staff'], r['sign'],
+                r['line'], r['octave_change'], r['additional'])
+               for r in report['declarations']]
+        errors = [f['code'] for f in report['findings'] if f['severity'] == 'error']
+        return sig, errors
+    (sa, ea), (sb, eb) = signature(a), signature(b)
+    return dict(declarations_identical=sa == sb and not ea and not eb,
+                a_count=len(sa), b_count=len(sb), a_errors=ea, b_errors=eb,
                 alignment='part IDs and measure ordinals only; no automatic correspondence',
                 source_accuracy='not_assessed')
 
