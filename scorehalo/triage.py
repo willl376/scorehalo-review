@@ -200,13 +200,15 @@ def classify(stats: PageStats) -> PageStats:
 def analyze(image: np.ndarray, *, label: bool = True) -> PageStats:
     """Compute :class:`PageStats` for an RGB image, optionally classified.
 
-    A page that would be labelled TEXT gets a second look at full resolution with a
+    A page that would be labelled TEXT or BLANK gets a second look at full resolution with a
     lighter threshold, so faint gray staff lines are not mistaken for plain text.
     """
     stats = _analyze_core(image, label=label)
-    if label and stats.label == TEXT:
-        faint = line_score(_gray(image), _FAINT_THRESHOLD, _FAINT_DIV)
-        if faint >= _LINE_FAINT:
+    if label and stats.label in (TEXT, BLANK):
+        gray = _gray(image)
+        faint = line_score(gray, _FAINT_THRESHOLD, _FAINT_DIV)
+        inked = stats.label == TEXT or ink_ratio(gray, _FAINT_THRESHOLD) >= _INK_BLANK
+        if faint >= _LINE_FAINT and inked:
             stats.label = MIXED
             stats.reason = f"faint staff lines (line_score@{_FAINT_THRESHOLD} {faint:.2f})"
     return stats
