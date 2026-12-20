@@ -345,10 +345,11 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
                 ag = analysis_mod.agreement(sigs[names[i]], sigs[names[j]])
                 key = "yes" if ag["key_match"] else "no"
                 lines.append(
-                    f"- **{Path(names[i]).name} vs {Path(names[j]).name}**: "
+                    f"- **{names[i]} vs {names[j]}**: "
                     f"figure cosine `{ag['figure_cosine']}` key match `{key}` "
                     f"consonance closeness `{ag['consonance_closeness']}` "
                     f"moments ratio `{ag['moments_ratio']}`"
+                    + ("" if ag.get("comparable", True) else " (not comparable: a side has no usable harmony)")
                 )
     report = "\n".join(lines) + "\n"
     if args.output:
