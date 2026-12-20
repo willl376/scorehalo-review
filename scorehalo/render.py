@@ -19,6 +19,7 @@ import importlib
 _DEFAULT_OPTIONS = {
     "scale": 40,
     "adjustPageHeight": True,
+    "breaks": "encoded",
     "footer": "none",
     "header": "none",
     "pageMarginLeft": 50,
