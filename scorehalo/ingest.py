@@ -111,10 +111,24 @@ def _rasterize_image(
 ) -> list[IngestedPage]:
     Image = _require_pillow()
     dest = outdir / f"page-{start:04d}.png"
-    with Image.open(source) as img:
-        if getattr(img, "n_frames", 1) > 1:
-            raise IngestError("Multipage images must be split into single-page images before ingestion")
-        img.convert("RGB").save(dest, format="PNG")
+    try:
+        from PIL import ImageOps
+
+        with Image.open(source) as img:
+            if getattr(img, "n_frames", 1) > 1:
+                raise IngestError("Multipage images must be split into single-page images before ingestion")
+            img = ImageOps.exif_transpose(img)
+            if img.mode in ("RGBA", "LA") or "transparency" in img.info:
+                rgba = img.convert("RGBA")
+                flat = Image.new("RGB", rgba.size, (255, 255, 255))
+                flat.paste(rgba, mask=rgba.getchannel("A"))
+                flat.save(dest, format="PNG")
+            else:
+                img.convert("RGB").save(dest, format="PNG")
+    except IngestError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise IngestError(f"cannot read image {source}: {exc}") from exc
     return [
         IngestedPage(
             index=start,
@@ -155,7 +169,12 @@ def ingest(
         suffix = source.suffix.lower()
         start = len(produced) + 1
         if suffix in _PDF_SUFFIXES:
-            produced.extend(_rasterize_pdf(source, out, dpi=dpi, pages=pages, start=start))
+            try:
+                produced.extend(_rasterize_pdf(source, out, dpi=dpi, pages=pages, start=start))
+            except IngestError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - pdfium error types vary by version
+                raise IngestError(f"cannot read PDF {source}: {exc}") from exc
         elif suffix in _IMAGE_SUFFIXES:
             produced.extend(_rasterize_image(source, out, dpi=dpi, start=start))
         else:
