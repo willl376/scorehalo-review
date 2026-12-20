@@ -16,6 +16,8 @@ Assumptions (kept deliberately simple and documented):
 * The document header is taken from the **first** page.  The part list is the
   ordered *union* of part ids across all pages; ids absent from the first page's
   list get a synthesised ``<score-part>``.
+* A part absent from a page is padded with empty bars (one per bar on that page)
+  so every track stays aligned in time.
 * Only measures are joined; per-page ``<attributes>`` are preserved as-is.
 """
 
@@ -237,6 +239,11 @@ def join_musicxml(
     result.append(new_part_list)
 
     counters: dict[str, int] = {pid: 0 for pid in ordered_parts}
+    doc_measures = [
+        max((len(_children(p, "measure")) for p in _children(root, "part")), default=0)
+        for root in roots
+    ]
+    pad_positions: dict[str, set[int]] = {}
 
     for part_id in ordered_parts:
         part_el = ET.SubElement(result, "part", {"id": part_id})
@@ -250,6 +257,14 @@ def join_musicxml(
                 None,
             )
             if source_part is None:
+                # Keep this track in time with the others: one empty bar per bar of the document.
+                for pad_index in range(doc_measures[doc_index]):
+                    counters[part_id] += 1
+                    pad = ET.Element("measure", {"number": str(counters[part_id])})
+                    if new_page and doc_index > 0 and pad_index == 0:
+                        ET.SubElement(pad, "print", {"new-page": "yes"})
+                    pad_positions.setdefault(part_id, set()).add(counters[part_id] - 1)
+                    part_el.append(pad)
                 continue
             for measure_index, measure in enumerate(_children(source_part, "measure")):
                 joined = copy.deepcopy(measure)
@@ -273,10 +288,10 @@ def join_musicxml(
         for pid, measures in declaration_inventory(document).items():
             expected[page_maps[doc_index][pid]].extend(_strip_part_key(measures))
     serialized = ET.tostring(result, encoding="unicode")
-    actual = {
-        pid: _strip_part_key(measures)
-        for pid, measures in declaration_inventory(serialized).items()
-    }
+    actual = {}
+    for pid, measures in declaration_inventory(serialized).items():
+        skip = pad_positions.get(pid, set())
+        actual[pid] = _strip_part_key([m for i, m in enumerate(measures) if i not in skip])
     if actual != expected:
         raise ValueError("Clef declarations changed during joining; output blocked")
     normalize_attributes(result)

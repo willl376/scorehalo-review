@@ -181,7 +181,8 @@ class ClefJoinTests(unittest.TestCase):
         joined = join.join_musicxml([page_one, page_two])
         inventory = clefs.declaration_inventory(joined)
         self.assertEqual(len(inventory["P1"]), 2)
-        self.assertEqual(len(inventory["P2"]), 1)
+        self.assertEqual(len(inventory["P2"]), 2)
+        self.assertEqual(sum(1 for entry in inventory["P2"] if entry), 1)
         self.assertEqual(len(ET.fromstring(joined).findall(".//note")), 3)
 
     def test_compare_clef_maps_reports_difference(self) -> None:

@@ -70,17 +70,21 @@ class JoinTests(unittest.TestCase):
         joined = join_musicxml([_doc(2, ("P1",)), _doc(2, ("P1",))])
         self.assertEqual(validate_musicxml(joined), [])
 
-    def test_missing_part_in_later_page_is_skipped(self) -> None:
+    def test_missing_part_in_later_page_is_padded(self) -> None:
         joined = join_musicxml([_doc(2, ("P1", "P2")), _doc(3, ("P1",))])
         root = ET.fromstring(joined)
         self.assertEqual(len(_measures(root, "P1")), 5)
-        self.assertEqual(len(_measures(root, "P2")), 2)
+        p2 = _measures(root, "P2")
+        self.assertEqual(len(p2), 5)
+        self.assertEqual([len(m.findall("note")) for m in p2[2:]], [0, 0, 0])
 
     def test_part_added_on_later_page_is_included(self) -> None:
         joined = join_musicxml([_doc(2, ("P1",)), _doc(3, ("P1", "P2"))])
         root = ET.fromstring(joined)
         self.assertEqual(len(_measures(root, "P1")), 5)
-        self.assertEqual(len(_measures(root, "P2")), 3)
+        p2 = _measures(root, "P2")
+        self.assertEqual(len(p2), 5)
+        self.assertEqual([len(m.findall("note")) for m in p2[:2]], [0, 0])
         part_list = next(c for c in root if c.tag == "part-list")
         ids = [sp.get("id") for sp in part_list if sp.tag == "score-part"]
         self.assertEqual(ids, ["P1", "P2"])
