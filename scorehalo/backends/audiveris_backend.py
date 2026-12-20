@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -53,6 +54,38 @@ def _read_mxl(path: Path) -> str:
                 raise BackendError("no MusicXML document found inside .mxl")
             root_name = candidates[0]
         return archive.read(root_name).decode("utf-8")
+
+
+def _movement_key(path: Path) -> tuple[int, str]:
+    match = re.search(r"\.mvt(\d+)$", path.stem)
+    return (int(match.group(1)) if match else 0, path.name)
+
+
+def _find_outputs(outdir: Path, stem: str) -> list[Path]:
+    """All .mxl files Audiveris wrote for ``stem`` (one per movement), in order."""
+    pattern = re.compile(re.escape(stem) + r"(\.mvt\d+)?")
+    found = (p for p in Path(outdir).rglob("*.mxl") if pattern.fullmatch(p.stem))
+    return sorted(found, key=_movement_key)
+
+
+def _load(path: Path) -> str:
+    try:
+        return _read_mxl(path)
+    except (zipfile.BadZipFile, ET.ParseError, UnicodeDecodeError) as exc:
+        raise BackendError(f"unreadable Audiveris output {path.name}: {exc}") from exc
+
+
+def _combine(paths: list[Path]) -> tuple[str, list[str]]:
+    documents = [_load(p) for p in paths]
+    if len(documents) == 1:
+        return documents[0], []
+    from ..join import join_musicxml
+
+    try:
+        joined = join_musicxml(documents, new_page=False)
+    except ValueError as exc:
+        raise BackendError(f"could not join {len(documents)} Audiveris movements: {exc}") from exc
+    return joined, [f"Audiveris split the page into {len(documents)} movements; joined in reading order"]
 
 
 @register
@@ -114,16 +147,16 @@ class AudiverisBackend(RecognitionBackend):
             cmd = [binary, "-batch", "-export", "-output", str(outdir), str(work)]
             proc = run(cmd, engine=self.name, env=env)
 
-            mxl = outdir / f"{work.stem}.mxl"
-            if proc.returncode != 0 or not mxl.is_file():
+            mxls = _find_outputs(outdir, work.stem)
+            if proc.returncode != 0 or not mxls:
                 tail = (proc.stderr or proc.stdout or "").strip()[-500:]
                 raise BackendError(f"Audiveris failed (rc={proc.returncode}): {tail}")
-            musicxml = _read_mxl(mxl)
+            musicxml, warnings = _combine(mxls)
 
         return RecognizeResult(
             musicxml=musicxml,
             backend=self.name,
             source=str(source),
-            warnings=[],
+            warnings=warnings,
             meta={"page": request.page, "dpi": request.dpi, "format": "mxl->musicxml"},
         )
