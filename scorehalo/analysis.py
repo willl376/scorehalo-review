@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import importlib
 import math
-import warnings
 import tempfile
+import warnings
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
+
+_UNLABELLED = "?"
 
 
 def available() -> bool:
@@ -55,12 +58,36 @@ def _parse(musicxml: str):
     return converter.parseData(musicxml, format="musicxml")
 
 
+def _strip_ties(score):
+    """Merge tied notes; return the original score if music21 cannot."""
+    try:
+        return score.stripTies()
+    except Exception:  # noqa: BLE001 - never fail analysis on a tie quirk
+        return score
+
+
 def _to_musicxml(score) -> str:
     """Serialize a music21 stream back to uncompressed MusicXML text."""
     with tempfile.TemporaryDirectory(prefix="scorehalo-m21-") as tmp:
         path = Path(tmp) / "out.musicxml"
-        score.write("musicxml", fp=str(path))
-        return path.read_text(encoding="utf-8")
+        written = score.write("musicxml", fp=str(path))
+        out = Path(written) if written else path
+        if not out.is_file():
+            out = path
+        return out.read_text(encoding="utf-8")
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _is_multistaff(musicxml: str) -> bool:
+    root = ET.fromstring(musicxml)
+    for element in root.iter():
+        name = _local(element.tag)
+        if name in ("staves", "staff") and (element.text or "").strip() != "1":
+            return True
+    return False
 
 
 def normalize(musicxml: str, *, strip_ties: bool = True, fix_clefs: bool = False) -> str:
@@ -70,61 +97,67 @@ def normalize(musicxml: str, *, strip_ties: bool = True, fix_clefs: bool = False
     counts and durations are not double-counted).  ``fix_clefs`` inserts a
     best-fit clef into any part that lacks one.
     """
-    score = _parse(musicxml)
-
-    from music21 import clef, stream
-    if strip_ties:
-        try:
-            score = score.stripTies()
-        except Exception:  # noqa: BLE001 - never fail normalization on a quirk
-            pass
     if fix_clefs:
-        warnings.warn("fix_clefs infers from encoded pitches, not source images; use only on a derivative", RuntimeWarning, stacklevel=2)
-        import xml.etree.ElementTree as ET
-        root = ET.fromstring(musicxml)
-        def local(tag): return tag.rsplit("}", 1)[-1]
-        if any((local(e.tag) == "staves" and (e.text or "").strip() != "1") or
-               (local(e.tag) == "staff" and (e.text or "").strip() != "1") for e in root.iter()):
-            raise ValueError("Automatic clef inference is disabled for multistaff input; review the source")
+        # Refuse before doing any work: inference is unsafe on multistaff input.
+        if _is_multistaff(musicxml):
+            raise ValueError(
+                "Automatic clef inference is disabled for multistaff input; review the source"
+            )
+        warnings.warn(
+            "fix_clefs infers from encoded pitches, not source images; use only on a derivative",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    score = _parse(musicxml)
+    from music21 import clef, stream
+
+    if strip_ties:
+        score = _strip_ties(score)
+    if fix_clefs:
         parts = score.parts if isinstance(score, stream.Score) else [score]
         for part in parts:
-            if not part.recurse().getElementsByClass(clef.Clef):
-                part.insert(0, clef.bestClef(part, recurse=True))
+            if part.recurse().getElementsByClass(clef.Clef):
+                continue
+            best = clef.bestClef(part, recurse=True)
+            first = part.getElementsByClass(stream.Measure).first()
+            (first if first is not None else part).insert(0, best)
     return _to_musicxml(score)
 
 
-def _roman_figures(score) -> Counter:
-    """Roman-numeral histogram of the chordified score (relative to its key)."""
-    from music21 import chord, roman
+def _roman_figures(score, key=None) -> Counter:
+    """Roman-numeral histogram of the chordified score (relative to ``key``).
 
-    try:
-        key = score.analyze("key")
-    except Exception:  # noqa: BLE001
-        key = None
+    ``key`` is the already-detected key (or None).  Passing it in avoids running
+    music21's key analysis a second time on the same score.
+    """
+    from music21 import chord, roman
 
     figures: Counter = Counter()
     for this_chord in score.chordify().recurse().getElementsByClass(chord.Chord):
         if key is None:
-            figures["?"] += 1
+            figures[_UNLABELLED] += 1
             continue
         try:
             figures[roman.romanNumeralFromChord(this_chord, key).figure] += 1
         except Exception:  # noqa: BLE001 - odd OMR chords have no figure
-            figures["?"] += 1
+            figures[_UNLABELLED] += 1
     return figures
 
 
 def harmonic_signature(musicxml: str) -> dict:
     """Reduce ``musicxml`` to a serializable theory-aware fingerprint.
 
+    Tied notes are merged first, so a note tied across a barline is one attack.
     Consonance/dissonance counts only note-bearing verticalities (empty or
     phantom verticalities are ignored). With no notes, counts are zero and
     ``consonance_ratio`` is 0.0.
     """
-    score = _parse(musicxml)
+    score = _strip_ties(_parse(musicxml))
 
     from music21 import note, stream
 
+    key = None
     key_name, key_confidence = None, None
     try:
         key = score.analyze("key")
@@ -133,19 +166,19 @@ def harmonic_signature(musicxml: str) -> dict:
     except Exception:  # noqa: BLE001 - too few notes to detect a key
         key = None
 
-    figures = _roman_figures(score)
+    figures = _roman_figures(score, key)
 
     tree = score.asTimespans(flatten=True, classList=(note.GeneralNote,))
     consonant = dissonant = 0
     for verticality in tree.iterateVerticalities():
         try:
-            chord = verticality.toChord()
+            vertical_chord = verticality.toChord()
         except Exception:  # noqa: BLE001
             continue
-        if not chord.notes:
+        if not vertical_chord.notes:
             continue
         try:
-            if chord.isConsonant():
+            if vertical_chord.isConsonant():
                 consonant += 1
             else:
                 dissonant += 1
@@ -162,6 +195,7 @@ def harmonic_signature(musicxml: str) -> dict:
         "key_confidence": key_confidence,
         "figures": dict(figures.most_common()),
         "moments": sum(figures.values()),
+        "unlabelled": figures.get(_UNLABELLED, 0),
         "consonant": consonant,
         "dissonant": dissonant,
         "consonance_ratio": round(consonant / total_verticalities, 3) if total_verticalities else 0.0,
@@ -187,13 +221,31 @@ def _ratio(a: int, b: int) -> float:
     return (min(a, b) / high) if high else 1.0
 
 
+def _labelled(figures: dict) -> dict:
+    return {k: v for k, v in figures.items() if k != _UNLABELLED}
+
+
+def _has_verticalities(sig: dict) -> bool:
+    return (sig.get("consonant", 0) + sig.get("dissonant", 0)) > 0
+
+
 def agreement(a: dict, b: dict) -> dict:
-    """Compare two :func:`harmonic_signature` results (0..1, 1 = identical)."""
+    """Compare two :func:`harmonic_signature` results (0..1, 1 = identical).
+
+    Values stay floats so existing report formatting keeps working.  Failed or
+    empty analyses score 0.0 rather than looking like perfect agreement, and the
+    extra ``comparable`` flag says whether both sides had real data.
+    """
+    fig_a = _labelled(a.get("figures", {}))
+    fig_b = _labelled(b.get("figures", {}))
+    figures_ok = bool(fig_a) and bool(fig_b)
+    vertical_ok = _has_verticalities(a) and _has_verticalities(b)
     return {
-        "figure_cosine": round(_cosine(a.get("figures", {}), b.get("figures", {})), 3),
+        "figure_cosine": round(_cosine(fig_a, fig_b), 3) if figures_ok else 0.0,
         "key_match": a.get("key") == b.get("key") and a.get("key") is not None,
         "consonance_closeness": round(
             1.0 - abs(a.get("consonance_ratio", 0.0) - b.get("consonance_ratio", 0.0)), 3
-        ),
+        ) if vertical_ok else 0.0,
         "moments_ratio": round(_ratio(a.get("moments", 0), b.get("moments", 0)), 3),
+        "comparable": figures_ok and vertical_ok,
     }
