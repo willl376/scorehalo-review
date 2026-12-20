@@ -19,7 +19,7 @@ def _insert(attrs: ET.Element, elem: ET.Element) -> None:
         attrs.append(elem)
         return
     order = _ORDER.index(elem.tag)
-    pos = len(attrs)
+    pos = 0
     for i, child in enumerate(attrs):
         if child.tag in _ORDER and _ORDER.index(child.tag) <= order:
             pos = i + 1
