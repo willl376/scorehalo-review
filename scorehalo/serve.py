@@ -384,6 +384,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         if parsed.path != "/review":
             return self._send(404, "<h1>404</h1>")
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+            return self._send(403, "cross-origin request refused")
         try:
             index = int(query.get("index", ["0"])[0])
             value = query.get("value", ["clear"])[0]
