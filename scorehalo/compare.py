@@ -153,7 +153,7 @@ def _ratio(a: int, b: int) -> float:
 def compare_images(images, engines, outdir, cache=None, harmonic=False) -> Path:
     """Run ``engines`` on each of ``images`` and write ``comparison.md``.
 
-    ``cache`` (optional) is a directory of already-recognized ``<engine>/<stem>.musicxml``
+    ``cache`` (optional) is a directory of already-recognized ``<engine>/<stem>-<sha256 of image>.musicxml``
     files; hits are reused instead of re-running the engine.  ``harmonic`` (optional)
     additionally reduces each engine's output to a theory-aware fingerprint via
     music21 (see :mod:`scorehalo.analysis`) when music21 is available.
@@ -378,5 +378,6 @@ def _render_harmonic(lines, records, engines, pairs, analysis_mod) -> None:
                 cells.append(
                     f"fig={ag['figure_cosine']:.2f} key={key} con={ag['consonance_closeness']:.2f} "
                     f"mom={ag['moments_ratio']:.2f}"
+                    + ("" if ag.get("comparable", True) else " (not comparable)")
                 )
             lines.append(f"| {entry['stem']} | " + " | ".join(cells) + " |")

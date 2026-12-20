@@ -281,7 +281,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         report = compare_images(
             args.sources, engines, args.output, cache=args.cache, harmonic=args.analysis
         )
-    except BackendError as exc:
+    except (BackendError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"wrote {report}")
@@ -482,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument(
         "--cache",
         default=None,
-        help="directory of cached <engine>/<stem>.musicxml results to reuse",
+        help="directory of cached <engine>/<stem>-<sha256 of image>.musicxml results to reuse",
     )
     compare.add_argument(
         "--analysis",
