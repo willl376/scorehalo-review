@@ -125,6 +125,9 @@ def run_pipeline(
     ``mask_graphics``/``enhance``/``fill_specks`` restore each kept page before
     recognition. Speck fill is calibrated for ~300 DPI and is opt-in.
     """
+    backend = get_backend(engine)
+    if not backend.is_available():
+        raise BackendError(f"backend {engine!r} is not available on this machine")
     work = WorkDir.create(work_root)
     work.log(f"run: engine={engine} dpi={dpi} sources={sources}")
 
@@ -209,9 +212,6 @@ def run_pipeline(
         recognize_images.append(info["image"])
 
     # 3. recognize
-    backend = get_backend(engine)
-    if not backend.is_available():
-        raise BackendError(f"backend {engine!r} is not available on this machine")
     if recognize_images:
         log(f"recognizing {len(recognize_images)} page(s) with {engine!r} ...")
         outcomes = recognize_pages(
