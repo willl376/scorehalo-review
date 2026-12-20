@@ -289,7 +289,7 @@ def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
                     log(f"    retry {name} on {Path(src).name} failed: {exc}")
                     continue
                 shape = _shape_of(new)
-                if not (new.musicxml_path and not _is_odd(shape, expected)):
+                if not (new.musicxml_path and new.ok and not _is_odd(shape, expected)):
                     continue
                 over = _overfull_count(new.musicxml_path)
                 score = over if over is not None else 10**6
