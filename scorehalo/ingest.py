@@ -164,3 +164,32 @@ def ingest(
     if not produced:
         raise IngestError("no pages were produced (empty selection or empty documents)")
     return produced
+
+
+def page_image_ppi(path: str | Path) -> dict[int, float | None]:
+    """Effective ppi of the largest embedded image on each PDF page.
+
+    Read-only. Returns {page_number: ppi}; None where a page has no embedded
+    raster image (e.g. a vector PDF). Computed from pixels / placed inches, so
+    it does not trust a scanner's declared dpi.
+    """
+    source = Path(path)
+    if source.suffix.lower() not in _PDF_SUFFIXES:
+        raise IngestError("page_image_ppi needs a PDF")
+    pdfium = _require_pypdfium2()
+    from pypdfium2 import raw
+
+    result: dict[int, float | None] = {}
+    with pdfium.PdfDocument(str(source)) as pdf:
+        for number in range(1, len(pdf) + 1):
+            best = None
+            for obj in pdf[number - 1].get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]):
+                left, bottom, right, top = obj.get_bounds()
+                width_px, height_px = obj.get_px_size()
+                inches = (right - left) / 72.0
+                if inches <= 0 or width_px <= 0:
+                    continue
+                if best is None or width_px * height_px > best[0]:
+                    best = (width_px * height_px, width_px / inches)
+            result[number] = round(best[1]) if best else None
+    return result

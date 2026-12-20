@@ -38,6 +38,27 @@ def _meter(attrs):
     return "keep"
 
 
+def _first_signature(part):
+    for m in _kids(part, "measure"):
+        for a in _kids(m, "attributes"):
+            for t in _kids(a, "time"):
+                return f"{_txt(t, 'beats')}/{_txt(t, 'beat-type')}"
+    return None
+
+
+def meter_checks(root):
+    sigs = {p.get("id"): _first_signature(p) for p in _kids(root, "part")}
+    known = {k: v for k, v in sigs.items() if v}
+    if len(set(known.values())) <= 1:
+        return []
+    detail = ", ".join(f"{k}={v}" for k, v in known.items())
+    return [_finding(
+        "meter_disagreement",
+        f"Parts declare different time signatures ({detail}). Cut time "
+        "read as 4/4 in one part is a common cause; check the source.",
+        None, None, "warning")]
+
+
 def part_checks(root):
     findings = []
     parts = _kids(root, "part")
@@ -91,4 +112,5 @@ def part_checks(root):
                     "May be a pickup or split bar; check the source "
                     "(a lost triplet is a common cause).",
                     pid, m.get("number", str(ordinal)), "info"))
+    findings.extend(meter_checks(root))
     return findings
