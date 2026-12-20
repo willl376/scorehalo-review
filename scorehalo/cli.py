@@ -159,6 +159,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             mask_graphics=args.mask_graphics,
             enhance=args.enhance,
             fill_specks=args.fill_specks,
+            drop_lyric_text=args.drop_lyric_text,
         )
     except (IngestError, BackendError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -440,6 +441,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--fill-specks", action="store_true",
         help="fill tiny interior white pinholes (opt-in; calibrated for ~300 DPI)",
+    )
+    run.add_argument(
+        "--drop-lyric-text", action="store_true",
+        help="drop OCR'd lyric text directions below the staff (keeps tempo/expression text)",
     )
     run.add_argument("--serve", action="store_true", help="start review UI when done")
     run.add_argument("--port", type=int, default=8765, help="review UI port")

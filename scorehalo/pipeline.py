@@ -19,7 +19,7 @@ from . import export
 from .backends import BackendError, get_backend
 from .batch import PageOutcome, join_outcomes, recognize_pages
 from .ingest import IngestedPage, ingest
-from .storage import atomic_json
+from .storage import atomic_json, atomic_text
 from .verification import summary as verification_summary, verify_musicxml
 from .workdir import WorkDir
 
@@ -116,6 +116,7 @@ def run_pipeline(
     mask_graphics: bool = False,
     enhance: bool = False,
     fill_specks: bool = False,
+    drop_lyric_text: bool = False,
     log=print,
 ) -> RunResult:
     """Run the full pipeline over ``sources`` (PDF/image paths) into ``work_root``.
@@ -243,6 +244,7 @@ def run_pipeline(
     export_errors = {}
     joined_xml = None
     joined_path = None
+    lyric_dropped = 0
     if join:
         candidate = work.score_musicxml
         try:
@@ -257,6 +259,13 @@ def run_pipeline(
                 log(f"renamed stale outputs from an earlier run: {', '.join(retired)}")
         else:
             joined_path = str(candidate)
+            if drop_lyric_text:
+                from .lyric_text import strip_lyric_text
+
+                joined_xml, lyric_dropped = strip_lyric_text(joined_xml)
+                if lyric_dropped:
+                    atomic_text(joined_path, joined_xml)
+                log(f"dropped {lyric_dropped} lyric-like text direction(s)")
 
     # 5. exports
     exports: dict[str, str] = {}
@@ -289,6 +298,7 @@ def run_pipeline(
         meta=meta, joined=joined_path, exports=exports,
     )
     manifest["join_error"] = join_error
+    manifest["lyric_text_dropped"] = lyric_dropped
     manifest["export_errors"] = export_errors
     manifest["complete"] = bool(pages) and all(o.ok for o in outcomes) and len(outcomes) == len(pages) and not join_error
     report = {"source_review": "not_performed", "clef_audit": "enabled; XML declarations only, not image recognition", "join_error": join_error,
