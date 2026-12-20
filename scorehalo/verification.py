@@ -37,6 +37,7 @@ def verify_musicxml(xml):
             number = measure.get("number", str(ordinal))
             cursor, extent, previous_onset = Fraction(0), Fraction(0), None
             has_timed = False
+            duration_flagged = False
             for element in measure:
                 kind = local(element.tag)
                 if kind == "attributes":
@@ -75,7 +76,9 @@ def verify_musicxml(xml):
                     duration = Fraction(value) / divisions
                     if duration < 0: raise ValueError("negative duration")
                 except (ValueError, TypeError, ZeroDivisionError):
-                    flag("duration_unassessed", "Missing/invalid duration or divisions", pid, number)
+                    if not duration_flagged:
+                        flag("duration_unassessed", "Missing/invalid duration or divisions", pid, number)
+                        duration_flagged = True
                     continue
                 if kind == "backup":
                     cursor -= duration
