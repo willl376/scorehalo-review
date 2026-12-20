@@ -252,6 +252,9 @@ def run_pipeline(
             join_error = str(exc)
         if joined_xml is None:
             log("warning: no valid pages to join")
+            retired = work.retire_stale_outputs()
+            if retired:
+                log(f"renamed stale outputs from an earlier run: {', '.join(retired)}")
         else:
             joined_path = str(candidate)
 

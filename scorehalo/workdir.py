@@ -83,6 +83,16 @@ class WorkDir:
     def read_manifest(self) -> dict:
         return json.loads(self.manifest_path.read_text(encoding="utf-8"))
 
+    def retire_stale_outputs(self) -> list[str]:
+        """Rename leftover joined-score files so they cannot pass for this run's output."""
+        moved: list[str] = []
+        for name in ("score.musicxml", "score.mxl", "score.pdf"):
+            path = self.root / name
+            if path.is_file():
+                path.replace(path.with_name(path.name + ".stale"))
+                moved.append(name)
+        return moved
+
     def relative(self, path: str | Path | None) -> str | None:
         """Return ``path`` relative to :attr:`root` (for the manifest/UI)."""
         if not path:
