@@ -27,6 +27,13 @@ from .base import (
 from .registry import register
 
 
+def _failure_tail(proc) -> str:
+    """Tails of both streams, so the real error is not hidden behind stderr noise."""
+    err = (proc.stderr or "").strip()[-1200:]
+    out = (proc.stdout or "").strip()[-400:]
+    return "\n".join(part for part in (err, out) if part)
+
+
 @register
 class OemerBackend(RecognitionBackend):
     capabilities = Capabilities(
@@ -41,7 +48,10 @@ class OemerBackend(RecognitionBackend):
 
     @classmethod
     def _binary(cls) -> str | None:
-        return os.environ.get("OEMER_BIN") or locate_tool("oemer")
+        explicit = os.environ.get("OEMER_BIN")
+        if explicit:
+            return explicit if Path(explicit).exists() else shutil.which(explicit)
+        return locate_tool("oemer")
 
     @classmethod
     def is_available(cls) -> bool:
@@ -70,11 +80,14 @@ class OemerBackend(RecognitionBackend):
 
             output = outdir / f"{work.stem}.musicxml"
             if proc.returncode != 0 or not output.is_file():
-                tail = (proc.stderr or proc.stdout or "").strip()[-500:]
+                tail = _failure_tail(proc)
                 raise BackendError(f"oemer failed (rc={proc.returncode}): {tail}")
             if proc.stderr and proc.stderr.strip():
                 warnings.append(proc.stderr.strip()[-500:])
-            musicxml = output.read_text(encoding="utf-8")
+            try:
+                musicxml = output.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise BackendError(f"unreadable oemer output {output.name}: {exc}") from exc
 
         return RecognizeResult(
             musicxml=musicxml,
