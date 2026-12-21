@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .base import BackendError
+from .base import BackendError, BackendUnavailable
 
 DEFAULT_TIMEOUT = 1800.0
 
@@ -52,15 +52,33 @@ def timeout_for(engine: str, default: float = DEFAULT_TIMEOUT) -> float:
     return default
 
 
+def _tail(data, limit: int = 500) -> str:
+    """Last ``limit`` characters of captured output (bytes or text), or ''."""
+    if not data:
+        return ""
+    if isinstance(data, bytes):
+        data = data.decode("utf-8", errors="replace")
+    return data.strip()[-limit:]
+
+
 def run(cmd, *, engine: str, timeout: float | None = None, cwd=None, env=None):
     """Run ``cmd`` with a timeout, raising ``BackendError`` on overrun."""
     limit = timeout_for(engine) if timeout is None else timeout
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=limit, cwd=cwd, env=env
+            cmd, capture_output=True, text=True, errors="replace",
+            timeout=limit, cwd=cwd, env=env,
         )
     except subprocess.TimeoutExpired as exc:
+        tail = _tail(exc.stderr) or _tail(exc.stdout)
+        detail = f"; last output: {tail}" if tail else ""
         raise BackendError(
             f"{engine} exceeded its {limit:.0f}s time limit "
-            f"(raise SCOREHALO_{engine.upper()}_TIMEOUT to allow longer runs)"
+            f"(raise SCOREHALO_{engine.upper()}_TIMEOUT to allow longer runs){detail}"
         ) from exc
+    except FileNotFoundError as exc:
+        raise BackendUnavailable(
+            f"{engine} executable not found: {exc.filename or cmd[0]}"
+        ) from exc
+    except OSError as exc:
+        raise BackendError(f"could not start {engine}: {exc}") from exc
