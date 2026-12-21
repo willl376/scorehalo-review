@@ -9,7 +9,9 @@ Invoked strictly as an external tool -- we never link or embed its code.
 
 CLI shape: ``Audiveris -batch -export -output <dir> <image-or-pdf>`` writes a
 compressed MusicXML ``<stem>.mxl`` (a zip) plus a ``<stem>.omr`` book file into
-``<dir>``.  This adapter extracts the MusicXML from the ``.mxl``.
+``<dir>``.  When Audiveris splits a page into movements it writes
+``<stem>.mvt1.mxl``, ``<stem>.mvt2.mxl`` ... instead; this adapter reads them
+all and joins them in order.
 """
 
 from __future__ import annotations
@@ -85,7 +87,27 @@ def _combine(paths: list[Path]) -> tuple[str, list[str]]:
         joined = join_musicxml(documents, new_page=False)
     except ValueError as exc:
         raise BackendError(f"could not join {len(documents)} Audiveris movements: {exc}") from exc
-    return joined, [f"Audiveris split the page into {len(documents)} movements; joined in reading order"]
+    warnings = [f"Audiveris split the page into {len(documents)} movements; joined in reading order"]
+    counts = [len(ET.fromstring(d).findall("part")) for d in documents]
+    if len(set(counts)) > 1:
+        warnings.append(
+            f"movements have differing part counts {counts}; missing parts padded with empty bars"
+        )
+    return joined, warnings
+
+
+def _version_key(path: str) -> tuple[int, ...]:
+    """Order install dirs numerically, so app-5.9 sorts before app-5.10."""
+    return tuple(int(n) for n in re.findall(r"\d+", Path(path).parents[1].name))
+
+
+def _java_env(base) -> dict[str, str]:
+    """Copy ``base`` and force headless Java without clobbering an existing JAVA_OPTS."""
+    env = dict(base)
+    opts = env.get("JAVA_OPTS", "")
+    if "-Djava.awt.headless" not in opts:
+        env["JAVA_OPTS"] = f"{opts} -Djava.awt.headless=true".strip()
+    return env
 
 
 @register
@@ -113,7 +135,7 @@ class AudiverisBackend(RecognitionBackend):
             str(Path.home() / "src/audiveris/app/build/install/app/bin/Audiveris"),
         )
         for pattern in patterns:
-            matches = sorted(glob.glob(pattern))
+            matches = sorted(glob.glob(pattern), key=_version_key)
             if matches:
                 return matches[-1]
         return None
@@ -137,7 +159,7 @@ class AudiverisBackend(RecognitionBackend):
         # start script's Java-version probe read "Picked up JAVA_TOOL_OPTIONS:"
         # as the version string and abort ("[: Picked: unexpected operator").
         # The launcher documents JAVA_OPTS for extra JVM options, so use that.
-        env.setdefault("JAVA_OPTS", "-Djava.awt.headless=true")
+        env = _java_env(env)
 
         with tempfile.TemporaryDirectory(prefix="scorehalo-audiveris-") as tmp:
             outdir = Path(tmp)
@@ -149,7 +171,7 @@ class AudiverisBackend(RecognitionBackend):
 
             mxls = _find_outputs(outdir, work.stem)
             if proc.returncode != 0 or not mxls:
-                tail = (proc.stderr or proc.stdout or "").strip()[-500:]
+                tail = (proc.stderr or proc.stdout or "").strip()[-2000:]
                 raise BackendError(f"Audiveris failed (rc={proc.returncode}): {tail}")
             musicxml, warnings = _combine(mxls)
 
