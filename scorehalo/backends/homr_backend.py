@@ -29,6 +29,13 @@ from .registry import register
 from ..storage import atomic_text
 
 
+def _failure_tail(proc) -> str:
+    """Tails of both streams, so a traceback is not hidden behind stderr noise."""
+    err = (proc.stderr or "").strip()[-1200:]
+    out = (proc.stdout or "").strip()[-400:]
+    return "\n".join(part for part in (err, out) if part)
+
+
 @register
 class HomrBackend(RecognitionBackend):
     capabilities = Capabilities(
@@ -43,7 +50,10 @@ class HomrBackend(RecognitionBackend):
 
     @classmethod
     def _binary(cls) -> str | None:
-        return os.environ.get("HOMR_BIN") or locate_tool("homr", "homer")
+        explicit = os.environ.get("HOMR_BIN")
+        if explicit:
+            return explicit if Path(explicit).exists() else shutil.which(explicit)
+        return locate_tool("homr", "homer")
 
     @classmethod
     def is_available(cls) -> bool:
@@ -75,9 +85,12 @@ class HomrBackend(RecognitionBackend):
                     text = getattr(captured, stream, None) or ""
                     if isinstance(text, bytes):
                         text = text.decode("utf-8", errors="replace")
-                    atomic_text(
-                        Path(log_dir) / f"{prefix}.homr.{stream}.log", text
-                    )
+                    try:
+                        atomic_text(
+                            Path(log_dir) / f"{prefix}.homr.{stream}.log", text
+                        )
+                    except OSError as exc:
+                        warnings.append(f"could not save homr {stream} log: {exc}")
 
             try:
                 proc = run(cmd, engine=self.name)
@@ -90,11 +103,14 @@ class HomrBackend(RecognitionBackend):
 
             output = work.with_suffix(".musicxml")
             if proc.returncode != 0 or not output.is_file():
-                tail = (proc.stderr or proc.stdout or "").strip()[-500:]
+                tail = _failure_tail(proc)
                 raise BackendError(f"homr failed (rc={proc.returncode}): {tail}")
             if proc.stderr and proc.stderr.strip():
                 warnings.append(proc.stderr.strip()[-500:])
-            musicxml = output.read_text(encoding="utf-8")
+            try:
+                musicxml = output.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise BackendError(f"unreadable homr output {output.name}: {exc}") from exc
 
         return RecognizeResult(
             musicxml=musicxml,
