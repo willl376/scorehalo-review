@@ -26,6 +26,14 @@ def register(cls: Type[RecognitionBackend]) -> Type[RecognitionBackend]:
     return cls
 
 
+def _is_available(cls: Type[RecognitionBackend]) -> bool:
+    """Availability probe that never lets one broken backend break a listing."""
+    try:
+        return bool(cls.is_available())
+    except Exception:
+        return False
+
+
 def all_backends() -> list[str]:
     """Every registered backend name, sorted."""
     return sorted(_REGISTRY)
@@ -33,13 +41,13 @@ def all_backends() -> list[str]:
 
 def available_backends() -> list[str]:
     """Names of backends whose external tooling is present on this machine."""
-    return [name for name in sorted(_REGISTRY) if _REGISTRY[name].is_available()]
+    return [name for name in sorted(_REGISTRY) if _is_available(_REGISTRY[name])]
 
 
 def get_backend(name: str) -> RecognitionBackend:
     """Instantiate a backend by name."""
     try:
-        cls = _REGISTRY[name]
+        cls = _REGISTRY.get(name) or _REGISTRY[str(name).strip().lower()]
     except KeyError:
         known = ", ".join(sorted(_REGISTRY)) or "(none)"
         raise BackendError(f"unknown backend {name!r}; known backends: {known}") from None
@@ -52,6 +60,6 @@ def describe_backends() -> list[dict]:
     for name in sorted(_REGISTRY):
         cls = _REGISTRY[name]
         info = cls.capabilities.to_dict()
-        info["available"] = cls.is_available()
+        info["available"] = _is_available(cls)
         described.append(info)
     return described

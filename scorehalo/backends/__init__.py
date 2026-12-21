@@ -22,7 +22,7 @@ from .registry import (
     register,
 )
 
-# Import order matters: these modules run @register at import time.
+# Each module runs @register at import time; the registry sorts names, so order is cosmetic.
 from . import stub as _stub  # noqa: E402,F401
 from . import homr_backend as _homr  # noqa: E402,F401
 from . import oemer_backend as _oemer  # noqa: E402,F401
