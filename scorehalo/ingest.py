@@ -80,17 +80,23 @@ def _select(page_no: int, pages: set[int] | None) -> bool:
 
 
 def _rasterize_pdf(
-    source: Path, outdir: Path, *, dpi: int, pages: set[int] | None, start: int
+    source: Path,
+    outdir: Path,
+    *,
+    dpi: int,
+    pages: set[int] | None,
+    start: int,
+    page_dpi: dict[int, int] | None = None,
 ) -> list[IngestedPage]:
     pdfium = _require_pypdfium2()
-    scale = dpi / 72.0
     produced: list[IngestedPage] = []
     with pdfium.PdfDocument(str(source)) as pdf:
         total = len(pdf)
         for page_no in range(1, total + 1):
             if not _select(page_no, pages):
                 continue
-            bitmap = pdf[page_no - 1].render(scale=scale)
+            use_dpi = (page_dpi or {}).get(page_no, dpi)
+            bitmap = pdf[page_no - 1].render(scale=use_dpi / 72.0)
             image = bitmap.to_pil().convert("RGB")
             dest = outdir / f"page-{start + len(produced):04d}.png"
             image.save(dest, format="PNG")
@@ -100,7 +106,7 @@ def _rasterize_pdf(
                     image=str(dest),
                     source=str(source),
                     source_page=page_no,
-                    dpi=dpi,
+                    dpi=use_dpi,
                 )
             )
     return produced
@@ -146,6 +152,7 @@ def ingest(
     *,
     dpi: int = 300,
     pages: set[int] | None = None,
+    auto_scale: float | None = None,
 ) -> list[IngestedPage]:
     """Rasterize ``sources`` into ``outdir`` as ``page-NNNN.png`` files.
 
@@ -155,6 +162,8 @@ def ingest(
     """
     if dpi <= 0:
         raise IngestError("dpi must be positive")
+    if auto_scale is not None and not 0 < auto_scale <= 2:
+        raise IngestError("auto_scale must be between 0 and 2")
     if isinstance(sources, (str, Path)):
         sources = [sources]
 
@@ -170,7 +179,12 @@ def ingest(
         start = len(produced) + 1
         if suffix in _PDF_SUFFIXES:
             try:
-                produced.extend(_rasterize_pdf(source, out, dpi=dpi, pages=pages, start=start))
+                page_dpi = _auto_page_dpi(source, auto_scale) if auto_scale else None
+                produced.extend(
+                    _rasterize_pdf(
+                        source, out, dpi=dpi, pages=pages, start=start, page_dpi=page_dpi
+                    )
+                )
             except IngestError:
                 raise
             except Exception as exc:  # noqa: BLE001 - pdfium error types vary by version
@@ -212,3 +226,16 @@ def page_image_ppi(path: str | Path) -> dict[int, float | None]:
                     best = (width_px * height_px, width_px / inches)
             result[number] = round(best[1]) if best else None
     return result
+
+
+def _auto_page_dpi(source: Path, scale: float) -> dict[int, int]:
+    """Per-page render dpi = native scan ppi * scale (clamped 100-600).
+
+    Pages with no embedded raster (vector pages) are left out so they keep
+    the caller's ``dpi``.
+    """
+    out: dict[int, int] = {}
+    for number, ppi in page_image_ppi(source).items():
+        if ppi:
+            out[number] = int(min(600, max(100, round(ppi * scale))))
+    return out
