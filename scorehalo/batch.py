@@ -202,6 +202,31 @@ def _shape_of(outcome):
         return None
 
 
+def _staff_shape_of(outcome):
+    """Like _shape_of but counts staves, so voice + 2 piano staves reads as 3
+    whether the engine gave 3 one-staff parts or 1 + a two-staff piano part."""
+    if not outcome.musicxml_path:
+        return None
+    try:
+        root = ET.fromstring(Path(outcome.musicxml_path).read_text(encoding="utf-8"))
+    except (OSError, ET.ParseError):
+        return None
+    total, bars = 0, []
+    for part in [c for c in root if _ln(c.tag) == "part"]:
+        n = 1
+        measures = [m for m in part if _ln(m.tag) == "measure"]
+        for m in measures:
+            for a in [c for c in m if _ln(c.tag) == "attributes"]:
+                for x in a:
+                    if _ln(x.tag) == "staves" and (x.text or "").strip().isdigit():
+                        n = int(x.text)
+            if n != 1:
+                break
+        total += n
+        bars.append(len(measures))
+    return (total, tuple(bars))
+
+
 def _is_odd(shape, expected):
     if shape is None:
         return True
@@ -248,11 +273,65 @@ def _overfull_count(path):
         return None
 
 
+def _edge_normalize(rgb):
+    import numpy as np
+
+    g = rgb.astype(np.float32).mean(axis=2) if rgb.ndim == 3 else rgb.astype(np.float32)
+    h, w = g.shape
+    rows = 100
+    ys, cols = [], []
+    for y0 in range(0, h, rows):
+        cols.append(np.percentile(g[y0:y0 + rows], 85, axis=0))
+        ys.append(min(y0 + rows / 2, h - 1))
+    cols = np.array(cols)
+    bg = np.empty_like(g)
+    for x in range(w):
+        bg[:, x] = np.interp(np.arange(h), ys, cols[:, x])
+    out = np.clip(g / np.maximum(bg, 120) * 255, 0, 255).astype(np.uint8)
+    return np.stack([out] * 3, axis=2)
+
+
+def _restore_variants(raw, outdir, dpi, options):
+    # Extra retry images made from the raw page: enhance/mask combinations
+    # and a left-edge shading correction. Returns a list of file paths.
+    from PIL import Image
+    from . import restore as restore_mod
+    from . import triage as triage_mod
+
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    opts = options or {}
+    ekw = opts.get("enhance") if isinstance(opts.get("enhance"), dict) else None
+    made = []
+    try:
+        rgb = triage_mod.load_rgb(raw)
+    except Exception:
+        return made
+    for label, mask, enh in (("enh-mask", True, True), ("enh", False, True), ("mask", True, False)):
+        try:
+            img, _ = restore_mod.restore_page(
+                rgb, mask=mask, enhance_contrast=enh, fill_specks=False,
+                enhance_kwargs=ekw, speck_kwargs={"dpi": dpi},
+            )
+            dest = outdir / f"variant-{label}.png"
+            Image.fromarray(img).save(dest)
+            made.append(str(dest))
+        except Exception:
+            continue
+    try:
+        dest = outdir / "variant-edge.png"
+        Image.fromarray(_edge_normalize(rgb)).save(dest)
+        made.append(str(dest))
+    except Exception:
+        pass
+    return made
+
+
 def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
     from collections import Counter
     from .backends import get_backend
 
-    shapes = {o.index: _shape_of(o) for o in outcomes}
+    shapes = {o.index: _staff_shape_of(o) for o in outcomes}
     counts = Counter(s[0] for s in shapes.values() if s and s[0])
     notes = {}
     if len(outcomes) < 3 or not counts:
@@ -262,12 +341,15 @@ def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
     for pos, o in enumerate(outcomes):
         if not _is_odd(shapes[o.index], expected):
             continue
-        log(f"  page {o.index:>3}: odd shape (expected {expected} parts), retrying")
+        log(f"  page {o.index:>3}: odd shape (expected {expected} staves), retrying")
         target = Path(outdir) / "pages" / f"page-{o.index:03d}.musicxml"
         raw = Path(raw_dir) / f"page-{o.index:04d}.png"
         sources = [o.source]
         if raw.is_file() and str(raw) != o.source:
             sources.append(str(raw))
+        if raw.is_file():
+            sources += _restore_variants(
+                str(raw), Path(outdir) / "retry" / f"variants-{o.index}", dpi, options)
         best = None
         for name in names:
             try:
@@ -288,7 +370,7 @@ def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
                 except Exception as exc:
                     log(f"    retry {name} on {Path(src).name} failed: {exc}")
                     continue
-                shape = _shape_of(new)
+                shape = _staff_shape_of(new)
                 if not (new.musicxml_path and new.ok and not _is_odd(shape, expected)):
                     continue
                 over = _overfull_count(new.musicxml_path)

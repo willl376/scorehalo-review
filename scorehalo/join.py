@@ -181,6 +181,9 @@ def join_musicxml(
         ids = [p.get("id") for p in _children(root, "part")]
         if any(not pid for pid in ids) or len(ids) != len(set(ids)):
             raise ValueError("Missing or duplicate part IDs")
+    from .staffmerge import normalise_pages
+    normalise_pages(roots)
+    documents = [ET.tostring(r, encoding="unicode") for r in roots]
     first = roots[0]
 
     # Parts are joined onto "tracks".  By default a track is a staff-count class
