@@ -388,12 +388,17 @@ def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
     expected = counts.most_common(1)[0][0]
     names = [engine] + [n for n in ("homr", "audiveris", "oemer") if n != engine]
     for pos, o in enumerate(outcomes):
-        if not _is_odd(shapes[o.index], expected):
-            continue
+        odd = _is_odd(shapes[o.index], expected)
         if _try_split_merged(o, notes, log):
             shapes[o.index] = _staff_shape_of(o)
-            if not _is_odd(shapes[o.index], expected):
-                continue
+            odd = _is_odd(shapes[o.index], expected)
+        if not odd:
+            continue
+        import os as _os
+        if _os.environ.get("SCOREHALO_NO_RETRY", "") not in ("", "0"):
+            notes[o.index] = "odd shape; retries skipped (SCOREHALO_NO_RETRY): check by eye"
+            log(f"  page {o.index:>3}: odd shape, retries skipped")
+            continue
         log(f"  page {o.index:>3}: odd shape (expected {expected} staves), retrying")
         target = Path(outdir) / "pages" / f"page-{o.index:03d}.musicxml"
         raw = Path(raw_dir) / f"page-{o.index:04d}.png"

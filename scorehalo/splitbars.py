@@ -1,10 +1,11 @@
-"""Split a bar that holds two bars of music because HOMR missed a barline.
+"""Split bars that hold two bars of music because HOMR missed a barline.
 
 Report-first. A bar is split only when ALL of these hold:
-  - it is in a part with exactly one staff/voice, no backup/forward
-  - its length is exactly twice the meter
-  - a note starts exactly at the midpoint (nothing is cut or retimed)
-  - splitting makes the part's bar count equal the other parts' count
+  - its length is exactly twice the meter (in every staff and voice)
+  - no note or rest crosses the midpoint (nothing is cut or retimed)
+  - at most about 1 bar in 5 of the part is a candidate
+  - splitting the candidates in all parts does not make the parts'
+    bar counts further apart than they already are
 Anything else is left alone and reported. Standalone:
   python -m scorehalo.splitbars IN.musicxml [--apply OUT.musicxml]
 """
@@ -14,7 +15,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-KEEP_WITH_NOTE = ("direction", "harmony")
+POSITIONAL = ("direction", "harmony", "figured-bass", "sound")
 
 
 def _int(el, tag, default=0):
@@ -30,28 +31,94 @@ def _txt(el, tag, default):
     return f.text.strip() if f is not None and f.text else default
 
 
-def _candidate(m, expected):
-    """Return the child index where the second bar starts, or None."""
-    keys, t, cut = set(), 0, None
-    kids = list(m)
-    for i, el in enumerate(kids):
-        if el.tag in ("backup", "forward"):
-            return None
-        if el.tag != "note":
-            continue
-        if el.find("grace") is not None:
-            continue
-        keys.add((_txt(el, "staff", "1"), _txt(el, "voice", "1")))
-        if el.find("chord") is None:
-            if t == expected and cut is None:
-                cut = i
-            t += _int(el, "duration")
-    if len(keys) != 1 or t != 2 * expected or cut is None:
+def _plan(m, expected):
+    """Return (first, second) lists of (element, start, duration), or None."""
+    if expected <= 0:
         return None
-    while cut > 0 and (kids[cut - 1].tag in KEEP_WITH_NOTE or (
-            kids[cut - 1].tag == "note" and kids[cut - 1].find("grace") is not None)):
-        cut -= 1
-    return cut
+    halves = ([], [])
+    pos = total = 0
+    last_half = 0
+    timed = [0, 0]
+    for el in list(m):
+        tag = el.tag
+        if tag == "backup":
+            pos -= _int(el, "duration")
+            continue
+        if tag == "forward":
+            pos += _int(el, "duration")
+            total = max(total, pos)
+            continue
+        if tag == "note":
+            if el.find("chord") is not None:
+                halves[last_half].append((el, None, 0))
+                continue
+            if el.find("grace") is not None:
+                last_half = 0 if pos < expected else 1
+                halves[last_half].append((el, pos, 0))
+                continue
+            dur = _int(el, "duration")
+            if pos < expected < pos + dur:
+                return None
+            last_half = 0 if pos < expected else 1
+            timed[last_half] += 1
+            halves[last_half].append((el, pos, dur))
+            pos += dur
+            total = max(total, pos)
+        elif tag == "barline":
+            right = el.get("location", "right") == "right"
+            halves[1 if right else 0].append((el, None, 0))
+        elif tag in POSITIONAL:
+            halves[0 if pos < expected else 1].append((el, pos, 0))
+        elif tag == "attributes":
+            halves[0 if pos < expected else 1].append((el, None, 0))
+        else:
+            halves[0].append((el, None, 0))
+    if total != 2 * expected or not (timed[0] and timed[1]):
+        return None
+    return halves
+
+
+def _rebuild(items, offset):
+    out, cursor = [], 0
+    for el, start, dur in items:
+        if start is not None:
+            rel = start - offset
+            if rel < cursor:
+                b = ET.Element("backup")
+                ET.SubElement(b, "duration").text = str(cursor - rel)
+                out.append(b)
+            elif rel > cursor:
+                f = ET.Element("forward")
+                ET.SubElement(f, "duration").text = str(rel - cursor)
+                out.append(f)
+            cursor = rel + dur
+        out.append(el)
+    return out
+
+
+def _fix_beams(children):
+    state, bad = {}, set()
+    notes = [e for e in children if e.tag == "note"]
+    for n in notes:
+        key0 = (_txt(n, "staff", "1"), _txt(n, "voice", "1"))
+        for b in n.findall("beam"):
+            key = key0 + (b.get("number", "1"),)
+            v = (b.text or "").strip()
+            if v == "begin":
+                state[key] = True
+            elif v in ("continue", "end"):
+                if not state.get(key):
+                    bad.add(key)
+                if v == "end":
+                    state[key] = False
+    bad |= {k for k, v in state.items() if v}
+    if not bad:
+        return
+    for n in notes:
+        key0 = (_txt(n, "staff", "1"), _txt(n, "voice", "1"))
+        for b in n.findall("beam"):
+            if key0 + (b.get("number", "1"),) in bad:
+                n.remove(b)
 
 
 def _walk(part):
@@ -74,41 +141,58 @@ def split_merged_bars(xml_text, apply=False):
     root = ET.fromstring(xml_text)
     parts = root.findall("part")
     counts = {p.get("id"): len(p.findall("measure")) for p in parts}
-    findings, changes = [], []
+    found = {}
     for part in parts:
         pid = part.get("id")
         cands = []
         for m, expected in _walk(part):
             if m.get("implicit") == "yes":
                 continue
-            cut = _candidate(m, expected)
-            if cut is not None:
-                cands.append((m, cut))
-        if not cands:
-            continue
-        others = [n for k, n in counts.items() if k != pid]
-        ok = bool(others) and all(counts[pid] + len(cands) == n for n in others)
-        for m, _ in cands:
+            plan = _plan(m, expected)
+            if plan is not None:
+                cands.append((m, plan, expected))
+        if cands:
+            found[pid] = cands
+    if not found:
+        return xml_text, [], []
+    after = {k: n + len(found.get(k, ())) for k, n in counts.items()}
+    spread_before = max(counts.values()) - min(counts.values())
+    spread_after = max(after.values()) - min(after.values())
+    capped = all(len(c) <= max(1, counts[k] // 5) for k, c in found.items())
+    ok = capped and spread_after <= spread_before
+    findings, changes = [], []
+    for pid, cands in found.items():
+        for m, _, _ in cands:
             findings.append({"code": "merged_bar", "part": pid,
                              "measure": m.get("number"), "fixable": ok})
-        if not (apply and ok):
+    if not (apply and ok):
+        return xml_text, findings, changes
+    for part in parts:
+        cands = found.get(part.get("id"))
+        if not cands:
             continue
-        for m, cut in cands:
-            kids = list(m)
+        for m, (first, second), expected in cands:
+            number = m.get("number")
+            for k in list(m):
+                m.remove(k)
+            a = _rebuild(first, 0)
+            b = _rebuild(second, expected)
+            _fix_beams(a)
+            _fix_beams(b)
+            for el in a:
+                m.append(el)
             new = ET.Element("measure")
-            for el in kids[cut:]:
-                m.remove(el)
+            for el in b:
                 new.append(el)
             part.insert(list(part).index(m) + 1, new)
-            changes.append({"code": "split_bar", "part": pid, "measure": m.get("number")})
-        for i, m in enumerate(part.findall("measure"), 1):
-            m.set("number", str(i))
-    if apply and changes:
-        ET.indent(root, space="  ")
-        head = '<?xml version="1.0" encoding="UTF-8"?>\n'
-        head += (doctype.group(0) + "\n") if doctype else ""
-        xml_text = head + ET.tostring(root, encoding="unicode")
-    return xml_text, findings, changes
+            changes.append({"code": "split_bar", "part": part.get("id"),
+                            "measure": number})
+        for i, mm in enumerate(part.findall("measure"), 1):
+            mm.set("number", str(i))
+    ET.indent(root, space="  ")
+    head = '<?xml version="1.0" encoding="UTF-8"?>\n'
+    head += (doctype.group(0) + "\n") if doctype else ""
+    return head + ET.tostring(root, encoding="unicode"), findings, changes
 
 
 def main(argv=None):
