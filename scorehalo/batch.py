@@ -346,6 +346,36 @@ def _restore_variants(raw, outdir, dpi, options):
     return made
 
 
+def _try_split_merged(o, notes, log):
+    """Split bars HOMR merged (missed barline) before any retry.
+
+    Only splitbars' strict rules apply; the HOMR original is kept in raw/.
+    Returns True if the page file changed.
+    """
+    if not (o.ok and o.musicxml_path):
+        return False
+    from .splitbars import split_merged_bars
+
+    path = Path(o.musicxml_path)
+    try:
+        text = path.read_text(encoding="utf-8")
+        new, _found, changes = split_merged_bars(text, apply=True)
+    except (OSError, ET.ParseError, ValueError):
+        return False
+    if not changes or validate_musicxml(new):
+        return False
+    raw = path.parent / "raw" / path.name
+    raw.parent.mkdir(exist_ok=True)
+    if not raw.exists():
+        atomic_text(raw, text)
+    atomic_text(path, new)
+    o.measures, o.notes = _counts(new)
+    notes[o.index] = (
+        f"split {len(changes)} merged bar(s) (HOMR missed a barline): check by eye")
+    log(f"  page {o.index:>3}: split {len(changes)} merged bar(s)")
+    return True
+
+
 def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
     from collections import Counter
     from .backends import get_backend
@@ -360,6 +390,10 @@ def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
     for pos, o in enumerate(outcomes):
         if not _is_odd(shapes[o.index], expected):
             continue
+        if _try_split_merged(o, notes, log):
+            shapes[o.index] = _staff_shape_of(o)
+            if not _is_odd(shapes[o.index], expected):
+                continue
         log(f"  page {o.index:>3}: odd shape (expected {expected} staves), retrying")
         target = Path(outdir) / "pages" / f"page-{o.index:03d}.musicxml"
         raw = Path(raw_dir) / f"page-{o.index:04d}.png"
