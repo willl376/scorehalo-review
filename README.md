@@ -47,6 +47,7 @@ scorehalo/
   export.py          # write MusicXML / MXL / SVG / PDF (cairosvg + pypdf)
   compare.py         # run several engines on the same pages + agreement report
   analysis.py        # theory-aware normalize/analyze via music21 (optional dependency)
+  normalize.py       # report-first timeline checks + conservative repairs
   render.py          # MusicXML -> SVG pages via Verovio (optional dependency)
   serve.py           # local review UI (stdlib HTTP server)
   cli.py             # `python -m scorehalo ...`
@@ -101,6 +102,8 @@ What the checks mean, stated plainly:
 
 Because of that, `analyze --fix-clefs` refuses multistaff input: it infers clefs
 from encoded pitches, which would hide exactly the error you are looking for.
+
+Normalization (`normalize.py`) is report-first. Its safe fixes pad voices that end early with invisible rests and never move, delete or retime notes; aggressive and gap-repair modes are opt-in and each fix is verified. It checks timing, not correctness against the print: an engine can still attach an accidental to the wrong note (for example a courtesy natural just after a barline landing on the previous bar), so review against the page.
 
 In the review UI, **Accept** records the SHA-256 of the page's MusicXML. If the
 file changes afterwards, the acceptance is shown as stale and the page needs
@@ -186,6 +189,14 @@ python -m scorehalo analyze score.musicxml                     # key, Roman-nume
 python -m scorehalo analyze a.musicxml b.musicxml              # + theory-aware agreement
 python -m scorehalo analyze score.musicxml --json -o sig.json  # machine-readable
 python -m scorehalo analyze audiveris.musicxml --normalize fixed.musicxml --fix-clefs
+
+# check MusicXML for timing problems (report only); --apply writes fixes
+python -m scorehalo.normalize score.musicxml
+python -m scorehalo.normalize score.musicxml --apply fixed.musicxml --aggressive --repair-gaps
+
+# normalize each page during `run`
+# (1 = pad short voices, 2 = + aggressive, 3 = + gap repair)
+SCOREHALO_NORMALIZE=3 python -m scorehalo run songbook.pdf --backend homr
 
 # render a MusicXML score to SVG pages (needs Verovio in the interpreter)
 python -m scorehalo render score.musicxml -o svg/

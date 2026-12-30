@@ -6,6 +6,18 @@ The format is loosely based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `normalize` module: timeline checks for recognized MusicXML. Report-only by
+  default; with `--apply` (or `SCOREHALO_NORMALIZE`) it pads voices that end
+  early with invisible rests and never moves, deletes or retimes notes.
+  `--aggressive` (`SCOREHALO_NORMALIZE=2`) shortens a single mis-read note when
+  every other voice carries a matching stray gap; `--repair-gaps`
+  (`SCOREHALO_NORMALIZE=3`) adds gap repair. Each fix is verified and the raw
+  page is kept in `raw/`.
+- `run` checks every page with `normalize` and records
+  `normalize_open_findings` in the manifest; the joined score gets a
+  report-only check.
+- Also in this change: updates to `join`, `serve`, `staffmerge`, `batch`,
+  `clefs` and `cli`, with new tests (311 passing).
 - `clefs` module: read-only clef/staff audit. Records every `<clef>`
   declaration, assigns the active clef to each note by musical onset (measure
   inheritance, mid-measure changes, voice/`<backup>` ordering, grace notes,

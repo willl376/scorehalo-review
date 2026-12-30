@@ -4,7 +4,7 @@ Report-only by default.  ``apply_safe_fixes`` only pads voices that end early
 with invisible rests; it never moves, deletes or retimes notes.  Bars that are
 too long, odd clefs and the like are reported for a human to judge.
 
-Standalone:  python normalize.py IN.musicxml [--apply OUT.musicxml [--aggressive]]
+Standalone:  python -m scorehalo.normalize IN.musicxml [--apply OUT.musicxml [--aggressive] [--repair-gaps]]
 Aggressive (also SCOREHALO_NORMALIZE=2) additionally shortens the one mis-read note
 when every other voice carries a matching stray gap; each fix is verified.
 """
