@@ -22,6 +22,7 @@ from .ingest import IngestedPage, ingest
 from .storage import atomic_json, atomic_text
 from .verification import summary as verification_summary, verify_musicxml
 from .workdir import WorkDir
+from .normalize import normalize_outcomes
 
 
 @dataclass
@@ -100,6 +101,77 @@ def _build_manifest(
     }
 
 
+def _page_layout_findings(outcomes) -> list[dict]:
+    """Per-page layout checks (join.layout_findings) with the real page indices."""
+    from .join import layout_findings
+
+    pages = [o for o in outcomes if o.ok and o.musicxml_path]
+    docs = [Path(o.musicxml_path).read_text(encoding="utf-8") for o in pages]
+    found = layout_findings(docs) if docs else []
+    for f in found:
+        old, new = f["page"], pages[f["page"] - 1].index
+        f["page"] = new
+        f["message"] = f["message"].replace(f"page {old}", f"page {new}", 1)
+    return found
+
+
+def _drop_spurious_bars(outcomes) -> list[dict]:
+    """Opt-in repair: remove bars flagged spurious_rest_bar from the page files.
+
+    Each page file is backed up once as <name>.before-drop. The bar is removed
+    from every part together and the page's bars are renumbered 1..n. Returns
+    one record per removed bar for the manifest.
+    """
+    import re
+    import shutil
+    import xml.etree.ElementTree as ET
+
+    from .join import layout_findings
+
+    records: list[dict] = []
+    for o in outcomes:
+        if not (o.ok and o.musicxml_path):
+            continue
+        path = Path(o.musicxml_path)
+        text = path.read_text(encoding="utf-8")
+        hits = {f["bar"]: f["message"] for f in layout_findings([text])
+                if f.get("code") == "spurious_rest_bar"}
+        if not hits:
+            continue
+        doctype = re.search(r"<!DOCTYPE[^>]*>", text)
+        root = ET.fromstring(text, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+        for part in [c for c in root if c.tag == "part"]:
+            measures = [c for c in part if c.tag == "measure"]
+            for bar in hits:
+                part.remove(measures[bar - 1])
+            for number, measure in enumerate([c for c in part if c.tag == "measure"], 1):
+                measure.set("number", str(number))
+        backup = Path(str(path) + ".before-drop")
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        head = '<?xml version="1.0" encoding="UTF-8"?>\n' + (doctype.group(0) + "\n" if doctype else "")
+        path.write_text(head + ET.tostring(root, encoding="unicode"), encoding="utf-8")
+        if isinstance(getattr(o, "measures", None), int):
+            o.measures -= len(hits)
+        for bar, message in sorted(hits.items()):
+            records.append({"page": o.index, "bar": bar,
+                            "reason": message.replace("page 1 bar", f"page {o.index} bar", 1)})
+    return records
+
+
+def _joined_normalize(joined_xml) -> list[dict]:
+    """Normalizer findings (report only) for the joined score, in joined bar numbers."""
+    if not joined_xml:
+        return []
+    try:
+        from .normalize import normalize_xml
+
+        return list(normalize_xml(joined_xml)[1])
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not abort a run
+        return [{"code": "normalize_error", "part": None, "measure": None,
+                 "detail": f"joined-score timing check failed: {exc}"}]
+
+
 def run_pipeline(
     sources,
     work_root: str | Path,
@@ -117,6 +189,8 @@ def run_pipeline(
     enhance: bool = False,
     fill_specks: bool = False,
     drop_lyric_text: bool = False,
+    drop_spurious_bars: bool = False,
+    normalize: bool | None = None,
     log=print,
 ) -> RunResult:
     """Run the full pipeline over ``sources`` (PDF/image paths) into ``work_root``.
@@ -130,7 +204,14 @@ def run_pipeline(
     if not backend.is_available():
         raise BackendError(f"backend {engine!r} is not available on this machine")
     work = WorkDir.create(work_root)
-    work.log(f"run: engine={engine} dpi={dpi} sources={sources}")
+    import os as _os
+    try:
+        engine_binary = backend._binary() if hasattr(backend, "_binary") else None
+    except Exception:  # provenance only; never block a run
+        engine_binary = None
+    if normalize is None:
+        normalize = _os.environ.get("SCOREHALO_NORMALIZE", "") not in ("", "0")
+    work.log(f"run: engine={engine} binary={engine_binary} dpi={dpi} sources={sources}")
 
     # 1. ingest
     log(f"ingesting ({dpi} dpi) ...")
@@ -227,6 +308,7 @@ def run_pipeline(
         outcomes, engine, str(work.out_dir), dpi=dpi, options=options,
         raw_dir=str(_P(str(work.out_dir)).parent / "pages"), log=log,
     )
+    normalize_report = normalize_outcomes(outcomes, apply=bool(normalize), log=log)
     for outcome in outcomes:
         if outcome.ok:
             detail = f"{outcome.measures} measures, {outcome.notes} notes"
@@ -239,6 +321,11 @@ def run_pipeline(
     for line in page_report(outcomes, repair_notes, engine, labels):
         log(line)
 
+    _dropped: list[dict] = []
+    if drop_spurious_bars:
+        _dropped = _drop_spurious_bars(outcomes)
+        for _d in _dropped:
+            log(f"dropped page {_d['page']} bar {_d['bar']} (spurious rest-only bar); original kept as .before-drop")
     # 4. join
     join_error = None
     export_errors = {}
@@ -298,15 +385,31 @@ def run_pipeline(
         meta=meta, joined=joined_path, exports=exports,
     )
     manifest["join_error"] = join_error
+    manifest["engine_binary"] = engine_binary
+    manifest["normalize_applied"] = bool(normalize)
     manifest["lyric_text_dropped"] = lyric_dropped
     manifest["export_errors"] = export_errors
+    manifest["dropped_bars"] = _dropped
     manifest["complete"] = bool(pages) and all(o.ok for o in outcomes) and len(outcomes) == len(pages) and not join_error
     report = {"source_review": "not_performed", "clef_audit": "enabled; XML declarations only, not image recognition", "join_error": join_error,
               "pages": [{"index": o.index, **o.verification} for o in outcomes],
-              "joined": verify_musicxml(joined_xml) if joined_xml else None}
+              "joined": verify_musicxml(joined_xml) if joined_xml else None,
+              "joined_normalize": _joined_normalize(joined_xml),
+              "normalize": normalize_report}
+    try:
+        _layout = _page_layout_findings(outcomes)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not abort a run
+        _layout = []
+        report["layout_error"] = str(exc)
+    report["layout"] = _layout
     report_path = work.root / "verification.json"
     atomic_json(report_path, report)
     manifest["needs_review"] = any(f.get("code") == "part_length_mismatch" for f in ((report["joined"] or {}).get("findings") or []))
+    _open = [f for p in normalize_report["pages"] for f in p.get("findings", []) if not (normalize and f.get("fixable"))]
+    _layout_open = [f for f in _layout if f.get("code") in ("spurious_rest_bar", "part_bar_count_mismatch")]
+    manifest["needs_review"] = bool(manifest["needs_review"] or _open or _layout_open)
+    manifest["layout_open_findings"] = len(_layout_open)
+    manifest["normalize_open_findings"] = len(_open)
     manifest["verification_report"] = work.relative(report_path)
     manifest_path = work.write_manifest(manifest)
     work.log(

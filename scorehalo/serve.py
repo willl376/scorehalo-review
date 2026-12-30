@@ -50,6 +50,9 @@ h1 { margin-top: 0; }
 .actions button.reject:hover { background: #ffe3e0; }
 .note { background: #fff6e5; border: 1px solid #f0d9a8; border-radius: 8px; padding: 0.75rem 1rem; margin: 1rem 0; }
 .dl { margin: 1rem 0; }
+.review { background: #fff6e5; border: 1px solid #f0d9a8; border-radius: 8px; padding: 0.5rem 1rem; margin: 1rem 0; }
+.review h3 { margin-bottom: 0.2rem; }
+.review li { font-size: 0.85rem; }
 #overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.85); z-index: 10; align-items: center; justify-content: center; cursor: zoom-out; }
 #overlay img { max-width: 96vw; max-height: 96vh; background: #fff; }
 """
@@ -139,6 +142,96 @@ def _decision_tag(decision: str | None) -> str:
     return ""
 
 
+def _joined_page_label(manifest: dict, bar) -> str:
+    """Map a joined-score bar number to its page and page-local bar."""
+    try:
+        number = int(str(bar))
+    except (TypeError, ValueError):
+        return f"joined bar {bar}"
+    start = 0
+    for page in manifest.get("pages", []):
+        if not (page.get("ok") and page.get("musicxml_path")):
+            continue
+        count = page.get("measures") or 0
+        if start < number <= start + count:
+            label = f"joined bar {number} = page {page.get('index')}"
+            if page.get("source_page"):
+                label += f" (PDF p.{page['source_page']})"
+            return f"{label}, bar {number - start} on that page"
+        start += count
+    return f"joined bar {number}"
+
+
+def _message_item(message) -> str:
+    """One <li>; long engine logs collapse behind a click."""
+    text = str(message)
+    if len(text) <= 240:
+        return "<li>" + html.escape(text) + "</li>"
+    return ("<li><details><summary>" + html.escape(text[:120]) + "&hellip; (long message, click to expand)</summary>"
+            "<pre style='white-space: pre-wrap; font-size: 0.75rem'>" + html.escape(text) + "</pre></details></li>")
+
+
+def _review_panel(outdir: Path, manifest: dict) -> str:
+    """Top-of-page list of what a human should check; empty when there is nothing."""
+    report = {}
+    rel = _relative(outdir, manifest.get("verification_report"))
+    target = safe_path(outdir, rel) if rel else None
+    if target is not None:
+        try:
+            report = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            report = {}
+
+    def number(f):
+        try:
+            return int(str(f.get("measure")))
+        except (TypeError, ValueError):
+            return 10 ** 9
+
+    sections = []
+    dropped = manifest.get("dropped_bars") or []
+    if dropped:
+        items = [f"page {d.get('page')}, bar {d.get('bar')}: removed as a likely invented bar "
+                 "(original kept as .before-drop)" for d in dropped]
+        items.append("Note: per-page findings below use page-local numbers from before the drop; "
+                     "the joined-score list uses the corrected numbering.")
+        sections.append(("Bars removed", items))
+    layout = report.get("layout") or []
+    if layout:
+        sections.append(("Page layout", [f"page {f.get('page')}, bar {f.get('bar')}: {f.get('message')}"
+                                         for f in layout]))
+    skip = {"lane_overfull", "overfull_measure", "no_timed_notes", "meter_unassessed"}
+    other = [f for f in ((report.get("joined") or {}).get("findings") or [])
+             if f.get("code") not in skip and f.get("severity") != "info"]
+    if other:
+        sections.append(("Joined score checks", [
+            f"{_joined_page_label(manifest, f.get('measure'))}: {f.get('code')} "
+            f"({f.get('part')}): {f.get('message')}" for f in sorted(other, key=number)]))
+    timing = sorted(report.get("joined_normalize") or [], key=number)
+    if timing:
+        by_bar: dict = {}
+        for f in timing:
+            by_bar.setdefault(f.get("measure"), []).append(f)
+        lines = []
+        for bar, group in by_bar.items():
+            what = []
+            for f in group:
+                text = str(f.get("detail") or f.get("message") or "").split(";")[0]
+                tail = " (--repair-gaps suggested)" if "--repair-gaps" in str(f.get("detail") or "") else ""
+                what.append(f"{f.get('code')} staff {f.get('staff')} voice {f.get('voice')}: {text}{tail}")
+            lines.append(f"{_joined_page_label(manifest, bar)}: " + "; ".join(what))
+        sections.append(("Joined score timing, by bar", lines))
+    if not sections:
+        return ""
+    out = ["<div class='review'><h2>Needs review</h2>"
+           "<div class='sub'>Timing checks only; they do not show the notes match the printed page.</div>"]
+    for title, items in sections:
+        out.append(f"<h3>{html.escape(title)} ({sum(1 for i in items if not str(i).startswith('Note: '))})</h3><ul>"
+                   + "".join("<li>" + html.escape(str(i)) + "</li>" for i in items) + "</ul>")
+    out.append("</div>")
+    return "".join(out)
+
+
 def render_index(outdir: Path, score_page_count: int | None = None) -> str:
     """Build the review HTML for a ``work`` directory."""
     outdir = Path(outdir).resolve()
@@ -199,6 +292,7 @@ def render_index(outdir: Path, score_page_count: int | None = None) -> str:
     if downloads:
         parts.append("<div class='dl'><b>Download:</b> " + " &middot; ".join(downloads) + "</div>")
 
+    parts.append(_review_panel(outdir, manifest))
     if joined and score_page_count:
         parts.append("<h2>Joined score</h2><div class='grid'>")
         for number in range(1, score_page_count + 1):
@@ -241,7 +335,7 @@ def render_index(outdir: Path, score_page_count: int | None = None) -> str:
         if clef_data is not None:
             detail += f"<br>Clef declarations: {len(clef_data.get('declarations', []))}; clef findings: {len(clef_data.get('findings', []))}"
         if messages:
-            detail += "<ul>" + "".join("<li>" + html.escape(str(m)) + "</li>" for m in messages) + "</ul>"
+            detail += "<ul>" + "".join(_message_item(m) for m in messages) + "</ul>"
         rel = _relative(outdir, page.get("musicxml_path"))
         link = raw(rel)
 

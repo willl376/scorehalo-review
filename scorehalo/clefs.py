@@ -95,7 +95,9 @@ def audit_clefs(xml):
                 onset = previous_onset if chord else cursor
                 if kind == 'note':
                     staff = _positive(_text(el, 'staff', '1'))
-                    if staff is None or (staves is not None and staff > staves):
+                    if ((staff is None or (staves is not None and staff > staves))
+                            and ('bad', staff, ordinal) not in reported_missing):
+                        reported_missing.add(('bad', staff, ordinal))
                         issue('clef_note_staff_invalid', 'Note references undeclared/invalid staff', pid, number, staff)
                     pending.append(dict(part=pid, measure=number, measure_ordinal=ordinal,
                         element_index=seq, onset=str(onset) if onset is not None else None,
@@ -151,6 +153,14 @@ def audit_clefs(xml):
                     if len({(r['sign'],r['line'],r['octave_change']) for r in same}) == 1 and same[-1]['valid']:
                         state[staff] = same[-1]
                     else: state.pop(staff, None)
+    used = {(n['part'], n['clef']['measure_ordinal'], n['clef']['element_index'], n['clef']['staff'])
+            for n in notes if n['pitched'] and n['clef']}
+    for r in declarations:
+        key = (r['part'], r['measure_ordinal'], r['element_index'], r['staff'])
+        if r['additional'] != 'yes' and r['valid'] and key not in used:
+            findings.append(dict(code='clef_unused',
+                message='Clef declared but no pitched note on this staff uses it; check it is not a misread over rests',
+                part=r['part'], measure=r['measure'], staff=r['staff'], severity='info'))
     return dict(declarations=declarations, note_assignments=notes, findings=findings,
                 source_review='not_performed')
 

@@ -160,6 +160,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             enhance=args.enhance,
             fill_specks=args.fill_specks,
             drop_lyric_text=args.drop_lyric_text,
+            drop_spurious_bars=args.drop_spurious_bars,
         )
     except (IngestError, BackendError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -183,7 +184,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
         serve_review(str(result.root), port=args.port, open_browser=args.open)
 
     manifest = json.loads(Path(result.manifest).read_text(encoding="utf-8"))
-    if manifest.get("needs_review"): print("needs review: part lengths differ; check the score against the source", file=sys.stderr)
+    if manifest.get("needs_review"):
+        _n = manifest.get("normalize_open_findings", 0)
+        _l = manifest.get("layout_open_findings", 0)
+        if _l:
+            print(f"needs review: {_l} page-layout finding(s) (possible extra or missing bar) listed in verification.json; check those pages against the source", file=sys.stderr)
+        if _n:
+            print(f"needs review: {_n} finding(s) listed in verification.json; check those bars against the source", file=sys.stderr)
+        elif not _l:
+            print("needs review: part lengths differ; check the score against the source", file=sys.stderr)
     return 0 if result.ok_count == result.page_count and not manifest.get("join_error") and not manifest.get("export_errors") else 1
 
 
@@ -441,6 +450,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--fill-specks", action="store_true",
         help="fill tiny interior white pinholes (opt-in; calibrated for ~300 DPI)",
+    )
+    run.add_argument(
+        "--drop-spurious-bars", action="store_true",
+        help="remove rest-only bars that flip the key and back (likely invented at a system break); originals kept as .before-drop",
     )
     run.add_argument(
         "--drop-lyric-text", action="store_true",

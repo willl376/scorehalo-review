@@ -17,7 +17,7 @@ from .backends.base import RecognitionBackend, RecognizeRequest
 from .join import join_musicxml
 from .storage import atomic_json, atomic_text
 from .validate import validate_musicxml
-from .verification import verify_musicxml
+from .verification import summary as verification_summary, verify_musicxml
 
 
 def _counts(musicxml: str) -> tuple[int, int]:
@@ -124,22 +124,41 @@ def recognize_pages(
             )
             and (log_dir / f"page-{index:03d}.{backend.name}.{stream}.log").is_file()
         }
-        xml_path = pages_dir / f"page-{index:03d}.musicxml"
-        atomic_text(xml_path, result.musicxml)
-        outcome.warnings = list(getattr(result, "warnings", []) or [])
-        outcome.verification = verify_musicxml(result.musicxml)
-        outcome.musicxml_path = str(xml_path)
-        outcome.problems = validate_musicxml(result.musicxml)
-        outcome.ok = not outcome.problems
-        outcome.measures, outcome.notes = _counts(result.musicxml)
+        try:
+            xml_path = pages_dir / f"page-{index:03d}.musicxml"
+            atomic_text(xml_path, result.musicxml)
+            outcome.warnings = list(getattr(result, "warnings", []) or [])
+            report = verify_musicxml(result.musicxml)
+            outcome.verification = verification_summary(report)
+            try:
+                atomic_json(pages_dir / f"page-{index:03d}.verification.json", report)
+            except Exception as exc:  # noqa: BLE001
+                outcome.warnings.append(f"full verification report not saved: {exc}")
+            outcome.musicxml_path = str(xml_path)
+            outcome.problems = validate_musicxml(result.musicxml)
+            outcome.ok = not outcome.problems
+            outcome.measures, outcome.notes = _counts(result.musicxml)
+        except Exception as exc:  # noqa: BLE001
+            outcome.error = f"post-processing failed: {exc}"
         outcomes.append(outcome)
     return outcomes
 
 
 def join_outcomes(
-    outcomes: list[PageOutcome], out_path: str, *, new_page: bool = True
+    outcomes: list[PageOutcome], out_path: str, *, new_page: bool = True,
+    allow_partial: bool = True,
 ) -> str | None:
-    """Join the OK pages into one score, write it, and return it (or None)."""
+    """Join the OK pages into one score, write it, and return it (or None).
+
+    Pages that failed or are invalid are skipped; bar numbers after a skipped
+    page shift. Skipped pages are reported, or rejected if allow_partial is False.
+    """
+    skipped = [o.index for o in outcomes if not (o.ok and o.musicxml_path)]
+    if skipped:
+        if not allow_partial:
+            raise ValueError(f"pages not joined: {skipped}")
+        import warnings
+        warnings.warn(f"join_outcomes: pages not joined: {skipped}; later bar numbers shift")
     documents = [
         Path(o.musicxml_path).read_text(encoding="utf-8")
         for o in outcomes
@@ -387,8 +406,9 @@ def repair_odd_pages(outcomes, engine, outdir, *, dpi, options, raw_dir, log):
             log("    still odd after retries")
             continue
         score, name, src, new = best
-        if target.is_file():
-            shutil.copy2(target, str(target) + ".before-retry")
+        backup = Path(str(target) + ".before-retry")
+        if target.is_file() and not backup.exists():
+            shutil.copy2(target, backup)
         atomic_text(target, Path(new.musicxml_path).read_text(encoding="utf-8"))
         new.musicxml_path = str(target)
         outcomes[pos] = new

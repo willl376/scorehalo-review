@@ -97,6 +97,56 @@ def _assign_tracks(roots: list[ET.Element]):
     return track_staves, page_maps
 
 
+
+def _declared_key(measure):
+    vals = [(k.findtext("fifths") or "").strip()
+            for a in _children(measure, "attributes") for k in _children(a, "key")]
+    vals = [v for v in vals if v.lstrip("-").isdigit()]
+    return int(vals[-1]) if vals else None
+
+
+def _all_rests(measure):
+    notes = _children(measure, "note")
+    return bool(notes) and all(n.find("rest") is not None for n in notes)
+
+
+def _spurious_bar_findings(index: int, parts: list) -> list[dict]:
+    """Report-only: a bar that is rest-only in every part while the key flips A->B->A.
+
+    A real key change does not usually vanish one bar later, and a rest-only bar in
+    *every* part next to it is the signature of a bar invented at a system break.
+    """
+    if not parts:
+        return []
+    bars = [_children(p, "measure") for p in parts]
+    found = []
+    for i in range(min(len(b) for b in bars)):
+        if not all(_all_rests(b[i]) for b in bars):
+            continue
+        flips = set()
+        for b in bars:
+            before = None
+            for earlier in b[:i]:
+                key = _declared_key(earlier)
+                before = key if key is not None else before
+            now = _declared_key(b[i])
+            after = _declared_key(b[i + 1]) if i + 1 < len(b) else None
+            if before is not None and now is not None and now != before and after == before:
+                flips.add((before, now))
+        if flips:
+            before, now = sorted(flips)[0]
+            found.append({
+                "code": "spurious_rest_bar",
+                "message": f"page {index} bar {i + 1}: rest-only in every part and the key flips "
+                           f"{before} -> {now} -> {before}; likely a bar invented at a system break "
+                           "(compare with the source page)",
+                "severity": "warning",
+                "page": index,
+                "bar": i + 1,
+            })
+    return found
+
+
 def layout_findings(documents: list[str]) -> list[dict]:
     """Per-page checks that join-by-id used to hide. Read-only; never repairs.
 
@@ -110,6 +160,7 @@ def layout_findings(documents: list[str]) -> list[dict]:
         root = ET.fromstring(doc)
         parts = _children(root, "part")
         counts = {p.get("id"): len(_children(p, "measure")) for p in parts}
+        findings.extend(_spurious_bar_findings(index, parts))
         if len(set(counts.values())) > 1:
             findings.append({
                 "code": "part_bar_count_mismatch",
