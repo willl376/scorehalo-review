@@ -542,6 +542,18 @@ def normalize_outcomes(outcomes, apply: bool = False, log=print) -> dict:
     return report
 
 
+def format_finding(f: dict) -> str:
+    where = f"{f['part']} bar {f['measure']}"
+    if "voice" in f:
+        where += f" staff {f['staff']} voice {f['voice']}"
+    return f"{f['code']:<13} {where}: {f['detail']}"
+
+
+def remaining_findings(xml_text: str) -> list[dict]:
+    """Re-run the checks on (fixed) XML text and return what is still wrong."""
+    return analyze(ET.fromstring(xml_text))
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
@@ -555,15 +567,16 @@ def main(argv=None) -> int:
         text = fh.read()
     new_text, findings, changes = normalize_xml(text, apply=out is not None, aggressive=aggressive, repair_gaps=repair_gaps)
     for f in findings:
-        where = f"{f['part']} bar {f['measure']}"
-        if "voice" in f:
-            where += f" staff {f['staff']} voice {f['voice']}"
-        print(f"{f['code']:<13} {where}: {f['detail']}")
+        print(format_finding(f))
     print(f"{len(findings)} finding(s), {len(changes)} fix(es)")
     if out is not None:
         with open(out, "w", encoding="utf-8") as fh:
             fh.write(new_text)
         print(f"wrote {out}")
+        after = remaining_findings(new_text)
+        print(f"after fixes: {len(after)} finding(s) remain")
+        for f in after:
+            print("  " + format_finding(f))
     return 0
 
 
