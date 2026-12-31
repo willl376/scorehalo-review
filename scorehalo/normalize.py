@@ -427,7 +427,7 @@ def _rests(units, div, staff, voice):
     rests = []
     left = Fraction(units, div)
     for value, name, dots in _TYPES:
-        while left >= value:
+        while left >= value and (value * div).denominator == 1:
             el = ET.Element("note", {"print-object": "no"})
             ET.SubElement(el, "rest")
             ET.SubElement(el, "duration").text = str(int(value * div))
