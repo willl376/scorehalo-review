@@ -510,6 +510,10 @@ def _repair_gaps() -> bool:
     return os.environ.get("SCOREHALO_NORMALIZE", "") == "3"
 
 
+def _finding_key(f: dict) -> tuple:
+    return tuple(f.get(k) for k in ("code", "part", "measure", "staff", "voice"))
+
+
 def normalize_outcomes(outcomes, apply: bool = False, log=print) -> dict:
     """Check (and optionally pad) every OK page file in place; raw copies go to raw/."""
     from pathlib import Path
@@ -534,6 +538,15 @@ def normalize_outcomes(outcomes, apply: bool = False, log=print) -> dict:
             if not (raw_dir / path.name).exists():
                 atomic_text(raw_dir / path.name, text)
             atomic_text(path, new_text)
+        if apply:
+            try:
+                still = {_finding_key(f) for f in remaining_findings(new_text)}
+            except (ET.ParseError, ValueError):
+                still = {_finding_key(f) for f in findings}
+            for f in findings:
+                if f.get("fixable") and _finding_key(f) in still:
+                    f["fixable"] = False
+                    f["still_open"] = True
         open_issues = [f for f in findings if not (apply and f.get("fixable"))]
         report["pages"].append({"index": outcome.index, "findings": findings, "changes": changes})
         if findings or changes:
